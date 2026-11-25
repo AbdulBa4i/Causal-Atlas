@@ -3,7 +3,7 @@ name = "parallax-backend"
 version = "1.0.0"
 description = "PARALLAX — Neuro-Symbolic Multimodal Causal Digital Twin & Counterfactual Resilience Engine"
 authors = [
-    { name = "Antigravity Autonomous Architect", email = "architect@parallax.local" }
+    { name = "Faris Ruknuddin", email = "farisruknuddin@gmail.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [

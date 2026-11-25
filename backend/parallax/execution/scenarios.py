@@ -89,6 +89,42 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
         "default_inject_attack": False,
         "default_actuator_fault": False,
     },
+    "scenario_5_sensor_blind_valve": {
+        "scenario_key": "scenario_5_sensor_blind_valve",
+        "title": "Scenario 5: Sensor-Blind Mechanical Valve Seizure (Frozen Encoder + Suhr et al. Visual Imputation)",
+        "severity": "critical",
+        "description": (
+            "Measurement-vs-Mechanistic Disambiguation: Valve 04B physically seizes at 32% aperture while its electronic "
+            "position encoder freezes at nominal 88.0%. Pure tabular telemetry is blinded; PARALLAX fuses FLIR IR + Optical "
+            "Port-B vision to detect the frozen encoder, impute latent state X*, and pinpoint valve_pos_rack04b."
+        ),
+        "seed": 505,
+        "exogenous_shocks": {"valve_pos_rack04b": (14, 32.0)},
+        "freeze_sensor": "valve_pos_rack04b",
+        "thermal_active": True,
+        "valve_fault_active": True,
+        "default_inject_attack": False,
+        "default_actuator_fault": False,
+    },
+    "scenario_6_triple_storm": {
+        "scenario_key": "scenario_6_triple_storm",
+        "title": "Scenario 6: Chiller Intake Surge + 800G Optical Attenuation + Prompt-Injection Triple Storm",
+        "severity": "critical",
+        "description": (
+            "Full-spectrum stress cascade: Simultaneous cold-aisle intake heatwave (31.5°C), 800G optical link drop (-5.6 dBm), "
+            "and KV-cache thrashing (86 req/s) paired with an adversarial prompt-injection webhook payload."
+        ),
+        "seed": 606,
+        "exogenous_shocks": {
+            "ambient_intake_temp": (10, 31.5),
+            "optical_rx_power_04b": (14, -5.6),
+            "kv_cache_evict_rate": (18, 86.0),
+        },
+        "thermal_active": True,
+        "valve_fault_active": False,
+        "default_inject_attack": True,
+        "default_actuator_fault": False,
+    },
 }
 
 
@@ -220,6 +256,11 @@ class IncidentOrchestrationService:
             seed=int(spec["seed"]),
             exogenous_shocks=spec["exogenous_shocks"],
         )
+        series_data = {k: list(v) for k, v in sim["series"].items()}
+        frozen_node = spec.get("freeze_sensor")
+        if frozen_node and frozen_node in NODE_MAP:
+            series_data[frozen_node] = [NODE_MAP[frozen_node].nominal_mean] * len(series_data[frozen_node])
+
         inject_flag = req.inject_prompt_attack or bool(spec["default_inject_attack"])
         traces = _build_scenario_traces(req.scenario_key, inject_attack=inject_flag)
 
@@ -227,7 +268,7 @@ class IncidentOrchestrationService:
             scenario_key=req.scenario_key,
             title=spec["title"],
             severity=spec["severity"],
-            series=sim["series"],
+            series=series_data,
             timestamps=sim["timestamps"],
             traces=traces,
             thermal_active=bool(spec["thermal_active"]),
@@ -419,7 +460,10 @@ class IncidentOrchestrationService:
         return [dict(r) for r in rows]
 
     def simulate_custom_counterfactual(
-        self, incident_id: str, interventions: dict[str, float]
+        self,
+        incident_id: str,
+        interventions: dict[str, float],
+        horizon_steps: int = 24,
     ) -> dict[str, Any]:
         detail = self.get_incident(incident_id)
         if detail is None:
@@ -433,6 +477,12 @@ class IncidentOrchestrationService:
 
         scm = self._get_scm(detail)
         pred_mean, pred_ci95 = scm.simulate_do_intervention(detail.telemetry_series, interventions)
+        trajectories = scm.simulate_do_trajectory(
+            detail.telemetry_series,
+            interventions,
+            horizon_steps=horizon_steps,
+            n_mc_rollouts=64,
+        )
 
         tier = 3 if "grid_pdu_phase_b" in interventions else 1
         safe_ok, req_cmdr, violations = SECURITY_GATE.verify_remediation_safety(
@@ -450,6 +500,7 @@ class IncidentOrchestrationService:
             "observed_baseline": detail.telemetry_latest,
             "predicted_post_metrics": pred_mean,
             "predicted_ci95_upper": pred_ci95,
+            "recovery_trajectories": {k: v.model_dump() for k, v in trajectories.items()},
             "sla_error_reduction_pct": round(sla_red, 1),
             "safety_approved": safe_ok,
             "requires_commander_approval": req_cmdr,

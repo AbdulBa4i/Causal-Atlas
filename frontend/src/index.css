@@ -1,42 +1,119 @@
 @import "tailwindcss";
 
+:root {
+  --bg-canvas: #09090b;
+  --bg-surface: #101013;
+  --bg-elevated: #16161a;
+  --bg-hover: #1c1c21;
+  --border-hairline: rgba(255, 255, 255, 0.068);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --ink-primary: #f4f4f5;
+  --ink-secondary: #a1a1aa;
+  --ink-muted: #63636e;
+  --accent-champagne: #e5d5b7;
+  --accent-steel: #7b9bb8;
+  --signal-crimson: #c96a6a;
+  --signal-ochre: #c79d52;
+  --signal-sage: #5e9e82;
+}
+
 @layer base {
+  html,
   body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-    background-color: #07090e;
-    color: #e2e8f0;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    letter-spacing: -0.011em;
   }
 
-  code, pre, .font-mono {
+  code,
+  pre,
+  .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
   }
+}
+
+.font-serif-editorial {
+  font-family: 'Instrument Serif', Georgia, serif;
+  letter-spacing: 0.005em;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle technical grid background */
-.bg-tech-grid {
-  background-image:
-    linear-gradient(to right, rgba(30, 41, 59, 0.28) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(30, 41, 59, 0.28) 1px, transparent 1px);
-  background-size: 28px 28px;
+/* Luxury matte surface cards with fine specular top hairline */
+.surface-panel {
+  background: linear-gradient(180deg, rgba(22, 22, 26, 0.86) 0%, rgba(15, 15, 18, 0.96) 100%);
+  border: 1px solid var(--border-hairline);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 12px 32px -18px rgba(0, 0, 0, 0.75);
 }
 
-/* Custom thin scrollbars */
+.surface-inset {
+  background-color: #0c0c0f;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+}
+
+/* Ultra-subtle architectural dot matrix for interactive causal canvas */
+.bg-architectural-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Subtle animated flow dash along active causal cascade edges */
+@keyframes causalFlow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-causal-flow {
+  animation: causalFlow 1.6s linear infinite;
+}
+
+/* Custom bespoke range slider (champagne titanium thumb) */
+input[type='range'].lux-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.08);
+  height: 3px;
+  border-radius: 999px;
+}
+
+input[type='range'].lux-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #e5d5b7;
+  border: 2px solid #09090b;
+  box-shadow: 0 0 0 1px rgba(229, 213, 183, 0.45);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type='range'].lux-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+/* Minimal ultra-thin scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: #090c14;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.11);
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: rgba(255, 255, 255, 0.22);
 }

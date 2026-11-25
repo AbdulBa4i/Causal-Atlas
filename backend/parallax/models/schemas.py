@@ -1,4 +1,4 @@
-"""Typed Pydantic v2 domain models, API contracts, agent messages, and stream schemas."""
+"""Typed Pydantic v2 domain models, v2.0 structure discovery, trajectory rollouts, and radiometric grid schemas."""
 
 from __future__ import annotations
 
@@ -64,6 +64,12 @@ class HotspotROI(BaseModel):
     classification: str
 
 
+class ThermalHistogramBin(BaseModel):
+    bin_start_c: float
+    bin_end_c: float
+    pixel_pct: float
+
+
 class VisualInspectionReport(BaseModel):
     inspection_id: str
     modality: Literal["thermal_ir", "optical_rgb"]
@@ -76,6 +82,8 @@ class VisualInspectionReport(BaseModel):
     anomaly_score: float = Field(ge=0.0, le=1.0)
     hotspots: list[HotspotROI]
     isotherm_levels_c: list[float] = Field(default_factory=list)
+    temp_grid_c: list[list[float]] = Field(default_factory=list)
+    temp_histogram: list[ThermalHistogramBin] = Field(default_factory=list)
     diagnostic_notes: str
 
 
@@ -95,14 +103,38 @@ class NodeAttribution(BaseModel):
     sensor_frozen: bool = False
 
 
+class EdgeDiagnosticInfo(BaseModel):
+    source: str
+    target: str
+    mechanism_hint: str
+    target_r2: float
+    pc_partial_corr: float
+    granger_peak_lag: int
+    granger_strength: float
+    verified_by_discovery: bool
+
+
+class StructureDiscoveryReport(BaseModel):
+    method: str = "Regularized Precision Partial-Correlation + Lagged Granger Directionality"
+    edge_precision: float
+    edge_recall: float
+    structural_f1: float
+    total_prior_edges: int
+    verified_edge_count: int
+    edge_diagnostics: list[EdgeDiagnosticInfo]
+    granger_lag_matrix: dict[str, list[float]]
+
+
 class CausalAnalysisResult(BaseModel):
     target_sla_node: str
     top_root_cause_node: str
     co_root_nodes: list[str] = Field(default_factory=list)
     attributions: list[NodeAttribution]
     causal_path: list[str]
+    all_active_edges: list[tuple[str, str]] = Field(default_factory=list)
     structural_r2_mean: float
     computation_ms: float
+    structure_discovery: StructureDiscoveryReport | None = None
 
 
 class KnowledgeHit(BaseModel):
@@ -147,6 +179,12 @@ class RemediationStepSpec(BaseModel):
     rollback_action: str = "restore_previous_setpoint"
 
 
+class TrajectoryBand(BaseModel):
+    mean: list[float]
+    ci05: list[float]
+    ci95: list[float]
+
+
 class CounterfactualPlan(BaseModel):
     plan_id: str
     title: str
@@ -155,6 +193,7 @@ class CounterfactualPlan(BaseModel):
     steps: list[RemediationStepSpec]
     predicted_post_metrics: dict[str, float]
     predicted_ci95_upper: dict[str, float]
+    recovery_trajectories: dict[str, TrajectoryBand] = Field(default_factory=dict)
     sla_error_reduction_pct: float
     latency_reduction_pct: float
     thermal_margin_gain_c: float
@@ -171,6 +210,7 @@ class AgentExecutionRecord(BaseModel):
     agent_id: str
     role_title: str
     wave: int
+    started_offset_ms: float = 0.0
     status: Literal["completed", "degraded_fallback", "blocked"]
     inference_mode: Literal["ollama_gpu", "deterministic_symbolic", "hybrid_neuro_symbolic"]
     model_name: str
@@ -262,6 +302,7 @@ class CustomIngestRequest(BaseModel):
 
 class CounterfactualSimRequest(BaseModel):
     interventions: dict[str, float]
+    horizon_steps: int = Field(default=24, ge=6, le=48)
 
     @field_validator("interventions")
     @classmethod
@@ -276,6 +317,10 @@ class CounterfactualSimRequest(BaseModel):
                 raise ValueError(f"Intervention value {num} for '{k}' exceeds physical domain envelope.")
             cleaned[str(k)] = float(num)
         return cleaned
+
+
+class FirewallTestRequest(BaseModel):
+    payload: str = Field(min_length=1, max_length=4000)
 
 
 class ExecutePlanRequest(BaseModel):

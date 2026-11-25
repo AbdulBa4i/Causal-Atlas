@@ -1,8 +1,22 @@
-# PARALLAX
+# PARALLAX v2.0
 
 > **Neuro-Symbolic Multimodal Causal Digital Twin & Counterfactual Resilience Engine**
 
-PARALLAX is an autonomous cyber-physical diagnostics, causal inference, and self-healing resilience ecosystem built to solve cascading failures across **liquid-cooled AI supercomputing clusters and distributed service fabrics**.
+PARALLAX v2.0 is an autonomous cyber-physical diagnostics, observational causal structure discovery, and counterfactual self-healing platform engineered with an **Architectural Obsidian & Warm Titanium** luxury telemetry workstation.
+
+## What's New in PARALLAX v2.0
+
+- **Observational Causal Structure Discovery Auditor (`CausalStructureAuditor`)**: Regularized inverse-covariance partial-correlation skeleton pruning + lagged Granger directionality verifying prior DAG edges (`Precision / Recall / Structural F1` + `14×6` Granger lead-lag precedence matrix).
+- **24-Step Monte Carlo Pearl `do(X := x)` Recovery Trajectories**: Exponential actuator ramp dynamics across 64 Monte Carlo worlds generating continuous `[ci05, ci95]` confidence-ribbon recovery forecasts.
+- **Calibrated `24×32` Radiometric Grid & 16-Bin Thermal Histogram**: Real-time interactive cursor °C probing across FLIR thermography with toggleable thermal matrix overlay and sqrt-scaled tail histogram.
+- **6 Built-In Cyber-Physical Scenarios + Live Prompt-Injection Firewall Sandbox (`POST /api/v1/security/test-firewall`)**: Includes **Scenario 5 (Sensor-Blind Frozen Encoder with Suhr et al. 2026 Visual Imputation)** and **Scenario 6 (Chiller + Optical + Prompt-Injection Triple-Threat Storm)**.
+- **Complete From-Scratch Luxury UI/UX Redesign (6 Dedicated Workspaces + `⌘K` Command Palette)**:
+  1. `Causal Topology` — Pan/zoom SVG DAG with animated causal flow, edge mechanism tooltips, and 45-step residual trajectory inspector
+  2. `Telemetry & Analytics` — Diverging Marginal `|Z|` vs. Exogenous `U_z` & Shapley chart, `14×6` Granger heatmap, log-scaled cross-strata overlay, and OpenTelemetry trace waterfall
+  3. `Multimodal Vision` — Side-by-side FLIR IR (live cursor °C probe + `24×32` grid) & Macro Optical RGB + 16-bin thermal histogram
+  4. `Agent Council` — 4-Wave 8-Agent Concurrency Execution Gantt, 4-axis Belief Convergence Radar, Contradiction ledger & Hybrid RAG explorer
+  5. `Counterfactual Twin` — 24-step recovery forecast with 95% CI ribbon, Risk vs. SLA Pareto Frontier plot, graph-surgical `do()` pin controls & self-healing executor
+  6. `Governance & Bench` — Visual horizontal SHA-256 hash-chain block explorer, live Unicode NFKC firewall tester & 12-case empirical benchmark studio
 
 Instead of relying on single-LLM log chatbots that confuse downstream symptoms with upstream causes, PARALLAX fuses **four distinct modalities**—multivariate telemetry, OpenTelemetry traces, FLIR infrared & optical hardware computer vision, and hybrid BM25+vector engineering SOPs—through an **Invertible Structural Causal Model (SCM)**, an **8-Agent Neuro-Symbolic Council** (running live on local GPU via Ollama `llama3.2:3b` with deterministic symbolic fallback), **Pearl `do(X := x)` Counterfactual Simulation**, and a **Zero-Trust Transactional Self-Healing Runner**.
 
@@ -21,30 +35,26 @@ Instead of relying on single-LLM log chatbots that confuse downstream symptoms w
 
 ## Quick Start
 
-### Recommended: Set Workspace in Antigravity
-Open `C:\Users\faris\.gemini\antigravity\scratch\parallax` as your active workspace.
-
 ### 1. Run Automated Verification Suite
 ```powershell
-cd C:\Users\faris\.gemini\antigravity\scratch\parallax\backend
+cd backend
 uv run pytest -v
 ```
 
 ### 2. Launch Backend & Precision Web Console Locally
 ```powershell
 # Terminal 1 — FastAPI + SSE + Static Inspection Assets (Port 8765)
-cd C:\Users\faris\.gemini\antigravity\scratch\parallax\backend
+cd backend
 uv run uvicorn parallax.api.app:app --host 127.0.0.1 --port 8765
 
 # Terminal 2 — React 19 + TypeScript + Tailwind v4 Workbench (Port 5173)
-cd C:\Users\faris\.gemini\antigravity\scratch\parallax\frontend
+cd frontend
 npm run dev
 ```
 Navigate to **`http://127.0.0.1:5173/`**.
 
 ### 3. Containerized Execution (Docker Compose)
 ```powershell
-cd C:\Users\faris\.gemini\antigravity\scratch\parallax
 docker compose up --build
 ```
 
@@ -62,4 +72,3 @@ docker compose up --build
 - [DEMO_GUIDE.md](./DEMO_GUIDE.md) — Step-by-step walkthrough for Mandatory Scenarios 1, 2, and 3
 - [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md) — Transparent matrix of implemented vs. simulated capabilities
 - [HANDOVER.md](./HANDOVER.md) — Developer maintenance guide, MCP config, and production token setup
-- [EXECUTION_LEDGER.md](./EXECUTION_LEDGER.md) — Complete Stage A–J lifecycle audit trail

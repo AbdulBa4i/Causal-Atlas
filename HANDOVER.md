@@ -3,7 +3,7 @@
 ## 1. Repository Map
 
 ```text
-C:\Users\faris\.gemini\antigravity\scratch\parallax\
+parallax/
 ├── backend/
 │   ├── pyproject.toml                         # uv Python 3.12 dependency & pytest manifest
 │   ├── assets/inspections/                    # FLIR IR & Macro Optical hardware inspection frames + calibrated nominals
@@ -67,7 +67,7 @@ Add the following server block to any MCP client (`mcp_config.json`):
       "command": "uv",
       "args": [
         "--directory",
-        "C:/Users/faris/.gemini/antigravity/scratch/parallax/backend",
+        "<path-to-parallax>/backend",
         "run",
         "python",
         "-m",

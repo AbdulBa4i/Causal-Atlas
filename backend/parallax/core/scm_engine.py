@@ -9,8 +9,9 @@ from dataclasses import dataclass
 import networkx as nx
 import numpy as np
 
+from parallax.core.structure_discovery import STRUCTURE_AUDITOR
 from parallax.core.topology import CLUSTER_EDGES, NODE_MAP, NODE_ORDER
-from parallax.models.schemas import CausalAnalysisResult, NodeAttribution
+from parallax.models.schemas import CausalAnalysisResult, NodeAttribution, TrajectoryBand
 
 
 def _hinge_basis(X: np.ndarray, knots: np.ndarray, scales: np.ndarray) -> np.ndarray:
@@ -59,6 +60,7 @@ class InvertibleCyberPhysicalSCM:
         self.mechanisms: dict[str, StructuralMechanism] = {}
         self.baseline_residuals: dict[str, np.ndarray] = {}
         self.last_visual_boosts: dict[str, float] = {}
+        self._calibration_arrays: dict[str, np.ndarray] | None = None
         self._is_fitted = False
 
     def fit(
@@ -68,6 +70,7 @@ class InvertibleCyberPhysicalSCM:
         splice_indices: tuple[int, ...] = (159, 199, 239, 279),
     ) -> float:
         arrays = {k: np.asarray(v, dtype=float) for k, v in calibration_series.items()}
+        self._calibration_arrays = arrays
         total_len = len(next(iter(arrays.values())))
         nom_end = min(healthy_window_len, total_len)
 
@@ -436,7 +439,28 @@ class InvertibleCyberPhysicalSCM:
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             causal_path = [top_rc, target_sla_node]
 
+        active_edge_set: set[tuple[str, str]] = set()
+        for root_n in co_roots:
+            try:
+                p_nodes = nx.shortest_path(self.graph, source=root_n, target=target_sla_node)
+                for i in range(len(p_nodes) - 1):
+                    active_edge_set.add((p_nodes[i], p_nodes[i + 1]))
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                pass
+        for i in range(len(causal_path) - 1):
+            active_edge_set.add((causal_path[i], causal_path[i + 1]))
+
         r2_vals = [m.r2_score for m in self.mechanisms.values() if m.parents]
+        structure_report = None
+        if self._calibration_arrays is not None:
+            mech_r2_map = {nid: m.r2_score for nid, m in self.mechanisms.items()}
+            structure_report = STRUCTURE_AUDITOR.audit(
+                calibration_series=self._calibration_arrays,
+                incident_series=inc,
+                mechanism_r2=mech_r2_map,
+                target_sla_node=target_sla_node,
+            )
+
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         return CausalAnalysisResult(
@@ -445,9 +469,78 @@ class InvertibleCyberPhysicalSCM:
             co_root_nodes=co_roots,
             attributions=attributions,
             causal_path=causal_path,
+            all_active_edges=sorted(active_edge_set),
             structural_r2_mean=round(float(np.mean(r2_vals)) if r2_vals else 1.0, 4),
             computation_ms=round(elapsed_ms, 2),
+            structure_discovery=structure_report,
         )
+
+    def simulate_do_trajectory(
+        self,
+        incident_series_raw: dict[str, list[float] | np.ndarray],
+        interventions: dict[str, float],
+        horizon_steps: int = 24,
+        n_mc_rollouts: int = 64,
+        tracked_nodes: tuple[str, ...] = (
+            "sla_error_rate",
+            "gateway_p99_lat",
+            "gpu_junc_temp_04b",
+            "cdu_coolant_flow",
+            "worker_pool_sat",
+        ),
+    ) -> dict[str, TrajectoryBand]:
+        """
+        Roll out Pearl do(X := x) across `horizon_steps` future ticks with exponential physical
+        actuator ramp dynamics and 64 Monte Carlo worlds, returning mean + [ci05, ci95] ribbons.
+        """
+        raw_inc = {k: np.asarray(v, dtype=float) for k, v in incident_series_raw.items()}
+        inc, _ = self._impute_sensor_frozen_nodes(raw_inc, self.last_visual_boosts)
+        u_obs, shock_z = self._raw_residuals(inc)
+        node_to_idx = {nid: idx for idx, nid in enumerate(self.topo_order)}
+        rng = np.random.default_rng(2027)
+
+        # Observed pre-intervention steady values
+        start_vals = {nid: float(np.mean(inc[nid][-5:])) for nid in self.topo_order}
+        # Compute target post-do distribution once
+        u_mat = np.zeros((n_mc_rollouts, len(self.topo_order)), dtype=float)
+        for idx, nid in enumerate(self.topo_order):
+            res_pool = self.baseline_residuals[nid]
+            noise = rng.choice(res_pool, size=n_mc_rollouts)
+            exo_shift = u_obs[nid] if shock_z[nid] >= 3.2 else 0.25 * u_obs[nid]
+            u_mat[:, idx] = exo_shift + noise
+
+        # Layer-dependent settling time constant tau (facility settles fast, thermal & SLA lag slightly)
+        tau_by_layer = {"facility": 2.6, "hardware": 4.5, "compute": 5.2, "service": 6.0}
+        step_collect: dict[str, list[np.ndarray]] = {nid: [] for nid in tracked_nodes}
+
+        for step in range(1, horizon_steps + 1):
+            # Gradually blend intervened setpoints from observed start toward target do() setpoint
+            step_interventions = {
+                k: start_vals[k] + (1.0 - math.exp(-step / 2.8)) * (float(v) - start_vals[k])
+                for k, v in interventions.items()
+            }
+            # Small fresh per-step process jitter
+            step_u = u_mat.copy()
+            for idx, nid in enumerate(self.topo_order):
+                res_pool = self.baseline_residuals[nid]
+                step_u[:, idx] += 0.35 * rng.choice(res_pool, size=n_mc_rollouts)
+
+            sim_step = self._forward_batch_eval(step_u, node_to_idx, interventions=step_interventions)
+            for nid in tracked_nodes:
+                tau = tau_by_layer[NODE_MAP[nid].layer]
+                blend = 1.0 - math.exp(-step / tau)
+                traj_val = (1.0 - blend) * start_vals[nid] + blend * sim_step[nid]
+                step_collect[nid].append(traj_val)
+
+        out: dict[str, TrajectoryBand] = {}
+        for nid in tracked_nodes:
+            mat = np.vstack(step_collect[nid])  # shape (horizon_steps, n_mc_rollouts)
+            out[nid] = TrajectoryBand(
+                mean=[round(float(x), 3) for x in np.mean(mat, axis=1)],
+                ci05=[round(float(x), 3) for x in np.percentile(mat, 5, axis=1)],
+                ci95=[round(float(x), 3) for x in np.percentile(mat, 95, axis=1)],
+            )
+        return out
 
     def simulate_do_intervention(
         self,

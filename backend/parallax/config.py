@@ -40,7 +40,7 @@ class SafetyThresholds:
 @dataclass(frozen=True)
 class ParallaxSettings:
     app_name: str = "PARALLAX"
-    version: str = "1.0.0"
+    version: str = "2.0.0"
     cluster_id: str = "cluster-titan-west"
     db_path: Path = field(
         default_factory=lambda: Path(

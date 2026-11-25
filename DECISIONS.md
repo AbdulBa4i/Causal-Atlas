@@ -23,4 +23,4 @@
 ## ADR-005: Standard FastMCP Protocol Exposure
 - **Context**: An ecosystem-grade platform should be consumable not only by humans via its web UI, but also by external autonomous coding and operations agents.
 - **Decision**: Expose PARALLAX's core capabilities via the official `mcp` Python SDK (`FastMCP`) in `parallax/mcp_server/server.py`, providing tools (`list_cluster_topology`, `diagnose_incident`, `simulate_do_intervention`, `verify_audit_chain`) over standard MCP stdio/SSE transport.
-- **Consequence**: Any MCP-compatible client (Antigravity, Claude Desktop, Cursor, custom agents) can natively inspect live causal states and run counterfactual simulations.
+- **Consequence**: Any MCP-compatible client (Claude Desktop, Cursor, custom agents, or any MCP host) can natively inspect live causal states and run counterfactual simulations.

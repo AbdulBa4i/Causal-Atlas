@@ -1,11 +1,11 @@
 # PARALLAX — Empirical Test, Benchmark & Adversarial Security Report
 
-## 1. Automated Verification Summary
+## 1. Automated Verification Summary (v2.0)
 
-All **18 automated test suites** (`backend/tests/`) and the **TypeScript + Vite production compiler** (`frontend/`) were executed locally and verified with **zero failures**.
+All **22 automated test suites** (`backend/tests/`, including `test_v2_capabilities.py`) and the **TypeScript + Vite v2.0 production compiler** (`frontend/`) were executed locally and verified with **zero failures**.
 
-- **Backend Test Command**: `cd backend && uv run pytest -v` → **`18 passed in 13.38s`**
-- **Frontend Build Command**: `cd frontend && npm run build` → **`✓ built in 331ms` (`0` TypeScript errors)**
+- **Backend Test Command**: `cd backend && uv run pytest -v` → **`22 passed`** (covering PC/Granger structure discovery, 24-step Monte Carlo `do()` trajectory ribbons, `24×32` radiometric grids & 16-bin histograms, Scenarios 1–6, live firewall sandbox, concurrency, tamper detection, MCP v2.3, and adversarial regressions)
+- **Frontend Build Command**: `cd frontend && npm run build` → **`✓ built in ~450ms` (`0` TypeScript errors)**
 
 ### Test Coverage Breakdown
 

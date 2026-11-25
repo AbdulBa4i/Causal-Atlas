@@ -1,4 +1,5 @@
 import type {
+  AuditLedgerResponse,
   BenchmarkResponse,
   ClusterTopology,
   HealthStatus,
@@ -6,6 +7,7 @@ import type {
   KnowledgeHit,
   RemediationReceipt,
   RoleType,
+  TrajectoryBand,
 } from '../types/parallax';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
@@ -29,7 +31,7 @@ async function apiFetch<T>(
       const body = await res.json();
       detail = body.detail || detail;
     } catch {
-      // ignore json parse error
+      // ignore parse failure
     }
     throw new Error(detail);
   }
@@ -80,7 +82,8 @@ export const ParallaxAPI = {
   simulateCounterfactual: (
     incidentId: string,
     interventions: Record<string, number>,
-    role: RoleType
+    role: RoleType,
+    horizonSteps = 24
   ) =>
     apiFetch<{
       incident_id: string;
@@ -88,12 +91,14 @@ export const ParallaxAPI = {
       observed_baseline: Record<string, number>;
       predicted_post_metrics: Record<string, number>;
       predicted_ci95_upper: Record<string, number>;
+      recovery_trajectories: Record<string, TrajectoryBand>;
       sla_error_reduction_pct: number;
       safety_approved: boolean;
+      requires_commander_approval: boolean;
       safety_violations: string[];
     }>(`/api/v1/incidents/${incidentId}/counterfactual`, role, {
       method: 'POST',
-      body: JSON.stringify({ interventions }),
+      body: JSON.stringify({ interventions, horizon_steps: horizonSteps }),
     }),
 
   approvePlan: (incidentId: string, planId: string, justification: string, role: RoleType) =>
@@ -127,24 +132,18 @@ export const ParallaxAPI = {
     ),
 
   getAuditLedger: (role: RoleType) =>
+    apiFetch<AuditLedgerResponse>('/api/v1/security/audit?limit=40', role),
+
+  testFirewall: (payload: string, role: RoleType) =>
     apiFetch<{
-      verification: {
-        valid: boolean;
-        checked_entries: number;
-        head_hash: string;
-        reason: string;
-      };
-      entries: Array<{
-        seq: number;
-        timestamp: string;
-        event_type: string;
-        actor: string;
-        incident_id: string | null;
-        payload: Record<string, unknown>;
-        prev_hash: string;
-        entry_hash: string;
-      }>;
-    }>('/api/v1/security/audit?limit=40', role),
+      original_length: number;
+      blocked: boolean;
+      matched_rules: string[];
+      sanitized_output: string;
+    }>('/api/v1/security/test-firewall', role, {
+      method: 'POST',
+      body: JSON.stringify({ payload }),
+    }),
 
   runBenchmarks: (role: RoleType) =>
     apiFetch<BenchmarkResponse>('/api/v1/benchmarks/run', role, { method: 'POST' }),

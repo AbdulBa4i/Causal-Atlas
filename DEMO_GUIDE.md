@@ -4,13 +4,13 @@
 
 ### 1. Start Backend (`http://127.0.0.1:8765`)
 ```powershell
-cd C:\Users\faris\.gemini\antigravity\scratch\parallax\backend
+cd backend
 uv run uvicorn parallax.api.app:app --host 127.0.0.1 --port 8765
 ```
 
 ### 2. Start Precision Web Console (`http://127.0.0.1:5173`)
 ```powershell
-cd C:\Users\faris\.gemini\antigravity\scratch\parallax\frontend
+cd frontend
 npm run dev
 ```
 

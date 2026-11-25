@@ -256,6 +256,12 @@ class NeuroSymbolicCouncil:
         plans: list[CounterfactualPlan] = []
         for sp in specs:
             pred_mean, pred_ci95 = scm.simulate_do_intervention(incident_series, sp["interventions"])
+            trajectories = scm.simulate_do_trajectory(
+                incident_series,
+                sp["interventions"],
+                horizon_steps=24,
+                n_mc_rollouts=48,
+            )
             safe_ok, req_cmdr, violations = SECURITY_GATE.verify_remediation_safety(
                 interventions=sp["interventions"],
                 predicted_post_metrics=pred_mean,
@@ -290,6 +296,7 @@ class NeuroSymbolicCouncil:
                     steps=sp["steps"],
                     predicted_post_metrics=pred_mean,
                     predicted_ci95_upper=pred_ci95,
+                    recovery_trajectories=trajectories,
                     sla_error_reduction_pct=round(sla_red, 1),
                     latency_reduction_pct=round(lat_red, 1),
                     thermal_margin_gain_c=therm_gain,
@@ -316,6 +323,7 @@ class NeuroSymbolicCouncil:
         valve_fault_active: bool,
         use_live_llm: bool = True,
     ) -> dict[str, Any]:
+        t_run_start = time.perf_counter()
         agent_records: list[AgentExecutionRecord] = []
         security_alerts: list[str] = []
 
@@ -597,6 +605,17 @@ class NeuroSymbolicCouncil:
             )
         )
 
+        # Compute normalized Wave-Gantt start offsets across agents
+        cursor_ms = 0.0
+        wave_start: dict[int, float] = {}
+        enriched_records: list[AgentExecutionRecord] = []
+        for rec in agent_records:
+            if rec.wave not in wave_start:
+                wave_start[rec.wave] = cursor_ms
+            w_offset = wave_start[rec.wave]
+            enriched_records.append(rec.model_copy(update={"started_offset_ms": round(w_offset, 2)}))
+            cursor_ms = max(cursor_ms, w_offset + max(rec.latency_ms, 1.5))
+
         return {
             "scm": scm,
             "sanitized_traces": sanitized_traces,
@@ -608,7 +627,7 @@ class NeuroSymbolicCouncil:
             "counterfactual_plans": plans,
             "selected_plan_id": selected_plan.plan_id,
             "executive_summary": str(llm_out.get("executive_summary", default_exec_brief["executive_summary"])),
-            "agent_council_trace": agent_records,
+            "agent_council_trace": enriched_records,
         }
 
 

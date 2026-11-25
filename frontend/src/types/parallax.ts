@@ -1,5 +1,12 @@
 export type RoleType = 'viewer' | 'operator' | 'commander';
 export type LayerType = 'facility' | 'hardware' | 'compute' | 'service';
+export type WorkspaceTab =
+  | 'topology'
+  | 'analytics'
+  | 'vision'
+  | 'council'
+  | 'twin'
+  | 'governance';
 
 export interface TopologyNode {
   id: string;
@@ -54,6 +61,12 @@ export interface HotspotROI {
   classification: string;
 }
 
+export interface ThermalHistogramBin {
+  bin_start_c: number;
+  bin_end_c: number;
+  pixel_pct: number;
+}
+
 export interface VisualInspectionReport {
   inspection_id: string;
   modality: 'thermal_ir' | 'optical_rgb';
@@ -66,6 +79,8 @@ export interface VisualInspectionReport {
   anomaly_score: number;
   hotspots: HotspotROI[];
   isotherm_levels_c: number[];
+  temp_grid_c: number[][];
+  temp_histogram: ThermalHistogramBin[];
   diagnostic_notes: string;
 }
 
@@ -82,17 +97,41 @@ export interface NodeAttribution {
   granger_lead_score: number;
   composite_causal_score: number;
   is_symptom_trap: boolean;
-  sensor_frozen?: boolean;
+  sensor_frozen: boolean;
+}
+
+export interface EdgeDiagnosticInfo {
+  source: string;
+  target: string;
+  mechanism_hint: string;
+  target_r2: number;
+  pc_partial_corr: number;
+  granger_peak_lag: number;
+  granger_strength: number;
+  verified_by_discovery: boolean;
+}
+
+export interface StructureDiscoveryReport {
+  method: string;
+  edge_precision: number;
+  edge_recall: number;
+  structural_f1: number;
+  total_prior_edges: number;
+  verified_edge_count: number;
+  edge_diagnostics: EdgeDiagnosticInfo[];
+  granger_lag_matrix: Record<string, number[]>;
 }
 
 export interface CausalAnalysisResult {
   target_sla_node: string;
   top_root_cause_node: string;
-  co_root_nodes?: string[];
+  co_root_nodes: string[];
   attributions: NodeAttribution[];
   causal_path: string[];
+  all_active_edges: Array<[string, string]>;
   structural_r2_mean: number;
   computation_ms: number;
+  structure_discovery: StructureDiscoveryReport | null;
 }
 
 export interface KnowledgeHit {
@@ -137,6 +176,12 @@ export interface RemediationStepSpec {
   rollback_action: string;
 }
 
+export interface TrajectoryBand {
+  mean: number[];
+  ci05: number[];
+  ci95: number[];
+}
+
 export interface CounterfactualPlan {
   plan_id: string;
   title: string;
@@ -145,6 +190,7 @@ export interface CounterfactualPlan {
   steps: RemediationStepSpec[];
   predicted_post_metrics: Record<string, number>;
   predicted_ci95_upper: Record<string, number>;
+  recovery_trajectories: Record<string, TrajectoryBand>;
   sla_error_reduction_pct: number;
   latency_reduction_pct: number;
   thermal_margin_gain_c: number;
@@ -161,6 +207,7 @@ export interface AgentExecutionRecord {
   agent_id: string;
   role_title: string;
   wave: number;
+  started_offset_ms: number;
   status: string;
   inference_mode: string;
   model_name: string;
@@ -250,6 +297,25 @@ export interface HealthStatus {
     head_hash: string;
     reason: string;
   };
+}
+
+export interface AuditLedgerResponse {
+  verification: {
+    valid: boolean;
+    checked_entries: number;
+    head_hash: string;
+    reason: string;
+  };
+  entries: Array<{
+    seq: number;
+    timestamp: string;
+    event_type: string;
+    actor: string;
+    incident_id: string | null;
+    payload: Record<string, unknown>;
+    prev_hash: string;
+    entry_hash: string;
+  }>;
 }
 
 export interface BenchmarkResponse {

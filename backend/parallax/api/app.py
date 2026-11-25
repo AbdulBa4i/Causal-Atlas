@@ -28,6 +28,7 @@ from parallax.models.schemas import (
     CounterfactualSimRequest,
     CustomIngestRequest,
     ExecutePlanRequest,
+    FirewallTestRequest,
     RoleType,
     TriggerIncidentRequest,
 )
@@ -175,10 +176,25 @@ async def simulate_counterfactual(
             INCIDENT_SERVICE.simulate_custom_counterfactual,
             incident_id,
             req.interventions,
+            req.horizon_steps,
         )
     except ValueError as exc:
         status = 404 if "not found" in str(exc).lower() else 400
         raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/security/test-firewall")
+async def test_prompt_firewall(
+    req: FirewallTestRequest,
+    _: RoleType = Depends(require_role("viewer")),
+) -> dict[str, Any]:
+    sanitized, flags = SECURITY_GATE.scan_and_sanitize_text(req.payload)
+    return {
+        "original_length": len(req.payload),
+        "blocked": len(flags) > 0,
+        "matched_rules": flags,
+        "sanitized_output": sanitized,
+    }
 
 
 @app.post("/api/v1/incidents/{incident_id}/approve")
