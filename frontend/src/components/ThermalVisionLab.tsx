@@ -16,8 +16,6 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
 
   if (!activeReport) return null;
 
-  const isNominalSim = activeReport.asset_url.includes('mode=nominal');
-
   return (
     <div className="bg-[#0B0F17] border border-slate-800/90 rounded-lg overflow-hidden flex flex-col">
       <div className="px-4 py-2.5 bg-[#0F1520] border-b border-slate-800 flex items-center justify-between gap-2">
@@ -57,14 +55,11 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
       </div>
 
       <div className="p-3 space-y-3">
-        {/* Calibrated Image + SVG ROI Segmentation Overlay */}
         <div className="relative rounded-md overflow-hidden border border-slate-800 bg-black aspect-[4/3]">
           <img
             src={ParallaxAPI.assetUrl(activeReport.asset_url)}
-            alt={activeReport.modality}
-            className={`w-full h-full object-cover transition duration-300 ${
-              isNominalSim ? 'hue-rotate-180 saturate-50 brightness-75' : ''
-            }`}
+            alt={`${activeReport.modality} hardware inspection`}
+            className="w-full h-full object-cover"
           />
 
           <svg
@@ -72,7 +67,6 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
             preserveAspectRatio="none"
             className="absolute inset-0 w-full h-full"
           >
-            {/*Segmented Hotspot Bounding Polygons & Reticles */}
             {activeReport.hotspots.map((roi) => {
               const [x1, y1, x2, y2] = roi.bbox_norm;
               const [cx, cy] = roi.centroid_norm;
@@ -83,11 +77,24 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
               const px = cx * 1000;
               const py = cy * 750;
 
+              const tagW = 248;
+              const tagX = Math.min(840 - tagW, Math.max(12, rx));
+              const tagY = Math.max(12, ry - 26);
+
               return (
                 <g
                   key={roi.roi_id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Inspect ${roi.classification} anchored to ${roi.mapped_node_id}`}
                   onClick={() => onSelectNode(roi.mapped_node_id)}
-                  className="cursor-pointer"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectNode(roi.mapped_node_id);
+                    }
+                  }}
+                  className="cursor-pointer focus:outline-none"
                 >
                   <rect
                     x={rx}
@@ -102,18 +109,18 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
                   <line x1={px - 16} y1={py} x2={px + 16} y2={py} stroke="#f43f5e" strokeWidth={2.5} />
                   <line x1={px} y1={py - 16} x2={px} y2={py + 16} stroke="#f43f5e" strokeWidth={2.5} />
                   <rect
-                    x={Math.max(10, rx)}
-                    y={Math.max(12, ry - 26)}
-                    width={Math.min(390, Math.max(210, rw))}
+                    x={tagX}
+                    y={tagY}
+                    width={tagW}
                     height={22}
                     rx={3}
-                    fill="rgba(9, 13, 22, 0.90)"
+                    fill="rgba(9, 13, 22, 0.92)"
                     stroke="#22d3ee"
                     strokeWidth={1.2}
                   />
                   <text
-                    x={Math.max(16, rx + 6)}
-                    y={Math.max(27, ry - 11)}
+                    x={tagX + 7}
+                    y={tagY + 15}
                     fill="#67e8f9"
                     fontSize="13"
                     fontFamily="JetBrains Mono, monospace"
@@ -130,7 +137,7 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
           <div className="absolute top-2 left-2 px-2 py-1 rounded bg-slate-950/85 border border-slate-700/80 text-[10px] font-mono text-slate-200 flex items-center gap-2">
             <span>ANCHOR: {activeReport.target_node}</span>
             <span
-              className={`px-1.5 py-0.2 rounded font-semibold ${
+              className={`px-1.5 py-0.5 rounded font-semibold ${
                 activeReport.anomaly_score > 0.5
                   ? 'bg-rose-500/25 text-rose-300 border border-rose-500/40'
                   : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
@@ -142,7 +149,13 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
 
           {activeReport.peak_temp_c !== null && (
             <div className="absolute bottom-2 left-2 px-2.5 py-1 rounded bg-slate-950/90 border border-slate-800 text-[11px] font-mono flex items-center gap-3">
-              <span className="text-rose-300 font-semibold">
+              <span
+                className={
+                  activeReport.anomaly_score > 0.5
+                    ? 'text-rose-300 font-semibold'
+                    : 'text-emerald-300 font-semibold'
+                }
+              >
                 PEAK {activeReport.peak_temp_c.toFixed(1)}°C
               </span>
               <span className="text-slate-400">
@@ -152,7 +165,6 @@ export const ThermalVisionLab: React.FC<Props> = ({ inspections, onSelectNode })
           )}
         </div>
 
-        {/* Diagnostic Readout & Clickable ROI List */}
         <div className="bg-[#090D15] border border-slate-800 rounded p-2.5 space-y-2">
           <p className="text-[11px] text-slate-300 leading-relaxed">
             {activeReport.diagnostic_notes}

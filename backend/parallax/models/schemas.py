@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 RoleType = Literal["viewer", "operator", "commander"]
 LayerType = Literal["facility", "hardware", "compute", "service"]
@@ -54,7 +55,7 @@ class TraceSpanRecord(BaseModel):
 
 class HotspotROI(BaseModel):
     roi_id: str
-    bbox_norm: tuple[float, float, float, float]  # (x_min, y_min, x_max, y_max) in [0, 1]
+    bbox_norm: tuple[float, float, float, float]
     centroid_norm: tuple[float, float]
     area_fraction: float
     peak_estimated_temp_c: float | None = None
@@ -91,11 +92,13 @@ class NodeAttribution(BaseModel):
     granger_lead_score: float
     composite_causal_score: float
     is_symptom_trap: bool = False
+    sensor_frozen: bool = False
 
 
 class CausalAnalysisResult(BaseModel):
     target_sla_node: str
     top_root_cause_node: str
+    co_root_nodes: list[str] = Field(default_factory=list)
     attributions: list[NodeAttribution]
     causal_path: list[str]
     structural_r2_mean: float
@@ -235,8 +238,44 @@ class TriggerIncidentRequest(BaseModel):
     simulate_actuator_failure: bool = False
 
 
+class CustomIngestRequest(BaseModel):
+    title: str = Field(min_length=4, max_length=160)
+    severity: SeverityType = "high"
+    telemetry_series: dict[str, list[float]]
+    trace_spans: list[TraceSpanRecord] = Field(default_factory=list)
+    thermal_active: bool = False
+    valve_fault_active: bool = False
+
+    @field_validator("telemetry_series")
+    @classmethod
+    def _validate_telemetry(cls, val: dict[str, list[float]]) -> dict[str, list[float]]:
+        if not val:
+            raise ValueError("telemetry_series cannot be empty.")
+        for k, series in val.items():
+            if len(series) < 20:
+                raise ValueError(f"Node '{k}' requires at least 20 time steps.")
+            for x in series:
+                if not math.isfinite(x):
+                    raise ValueError(f"Non-finite float detected in node '{k}'.")
+        return val
+
+
 class CounterfactualSimRequest(BaseModel):
     interventions: dict[str, float]
+
+    @field_validator("interventions")
+    @classmethod
+    def _validate_interventions(cls, val: dict[str, float]) -> dict[str, float]:
+        if not val:
+            raise ValueError("At least one do(X := x) intervention must be specified.")
+        cleaned: dict[str, float] = {}
+        for k, num in val.items():
+            if not isinstance(num, (int, float)) or isinstance(num, bool) or not math.isfinite(float(num)):
+                raise ValueError(f"Intervention for '{k}' must be a finite numeric value.")
+            if abs(float(num)) > 10000.0:
+                raise ValueError(f"Intervention value {num} for '{k}' exceeds physical domain envelope.")
+            cleaned[str(k)] = float(num)
+        return cleaned
 
 
 class ExecutePlanRequest(BaseModel):

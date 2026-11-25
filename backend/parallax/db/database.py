@@ -1,4 +1,4 @@
-"""SQLite 3.45 WAL database manager, schema migrations, and concurrency-safe transactions."""
+"""SQLite 3.45 WAL database manager with BEGIN IMMEDIATE cross-process write serialization."""
 
 from __future__ import annotations
 
@@ -81,30 +81,33 @@ CREATE INDEX IF NOT EXISTS idx_audit_incident ON audit_ledger(incident_id);
 
 
 class DatabaseManager:
-    """Thread-safe SQLite 3.45 WAL database wrapper."""
+    """Thread- and multi-process-safe SQLite 3.45 WAL database wrapper."""
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = db_path or SETTINGS.db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
-        self._initialized = False
+        self._initialized_path: Path | None = None
 
     def initialize(self) -> None:
         with self._write_lock:
-            if self._initialized and self.db_path.exists():
+            if self._initialized_path == self.db_path and self.db_path.exists():
                 return
-            conn = self._connect()
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None, check_same_thread=False)
             try:
                 conn.executescript(SCHEMA_SQL)
-                conn.commit()
-                self._initialized = True
+                self._initialized_path = self.db_path
             finally:
                 conn.close()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=10.0,
+            isolation_level=None,
+            check_same_thread=False,
+        )
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA busy_timeout = 5000;")
         return conn
@@ -120,14 +123,19 @@ class DatabaseManager:
 
     @contextmanager
     def write_tx(self) -> Iterator[sqlite3.Connection]:
+        """Acquire cross-process SQLite WAL write lock immediately via BEGIN IMMEDIATE."""
         self.initialize()
         with self._write_lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE;")
                 yield conn
-                conn.commit()
+                conn.execute("COMMIT;")
             except Exception:
-                conn.rollback()
+                try:
+                    conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
                 raise
             finally:
                 conn.close()

@@ -4,6 +4,7 @@ import {
   FlaskConical,
   KeyRound,
   Lock,
+  Pin,
   Play,
   RotateCcw,
   ShieldCheck,
@@ -39,10 +40,12 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
   onIncidentUpdated,
 }) => {
   const [sliderValues, setSliderValues] = useState<Record<string, number>>({});
+  const [pinnedNodes, setPinnedNodes] = useState<Record<string, boolean>>({});
   const [simResult, setSimResult] = useState<{
     predicted_post_metrics: Record<string, number>;
     sla_error_reduction_pct: number;
     safety_approved: boolean;
+    requires_commander_approval?: boolean;
     safety_violations: string[];
   } | null>(null);
   const [simBusy, setSimBusy] = useState(false);
@@ -59,18 +62,45 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
         init[nid] = incident.telemetry_latest[nid];
       }
     }
+    // Pre-pin only the detected primary root cause to its nominal value if it is in SLIDER_NODES
+    const defaultPins: Record<string, boolean> = {};
+    if (SLIDER_NODES.includes(incident.root_cause_node)) {
+      const meta = topology.nodes.find((n) => n.id === incident.root_cause_node);
+      if (meta) {
+        init[incident.root_cause_node] = meta.nominal_mean;
+        defaultPins[incident.root_cause_node] = true;
+      }
+    }
     setSliderValues(init);
+    setPinnedNodes(defaultPins);
+    setApprovalTokens({});
+    setSimulateFault(false);
     setSimResult(null);
     setActionError(null);
-  }, [incident.incident_id]);
+  }, [incident.incident_id, incident.root_cause_node, topology.nodes]);
+
+  const activeDoPayload = (): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const nid of SLIDER_NODES) {
+      if (pinnedNodes[nid] && sliderValues[nid] !== undefined) {
+        out[nid] = sliderValues[nid];
+      }
+    }
+    return out;
+  };
 
   const runSandboxDo = async () => {
+    const payload = activeDoPayload();
+    if (Object.keys(payload).length === 0) {
+      setActionError('Adjust or pin at least one control slider to apply Pearl do(X := x) surgery.');
+      return;
+    }
     setSimBusy(true);
     setActionError(null);
     try {
       const res = await ParallaxAPI.simulateCounterfactual(
         incident.incident_id,
-        sliderValues,
+        payload,
         role
       );
       setSimResult(res);
@@ -99,16 +129,24 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
   const handleExecutePlan = async (planId: string) => {
     setExecBusy(planId);
     setActionError(null);
+    const usedToken = approvalTokens[planId] || null;
     try {
       await ParallaxAPI.executePlan(
         incident.incident_id,
         {
           plan_id: planId,
           simulate_actuator_failure: simulateFault,
-          approval_token: approvalTokens[planId] || null,
+          approval_token: usedToken,
         },
         role
       );
+      if (usedToken) {
+        setApprovalTokens((prev) => {
+          const next = { ...prev };
+          delete next[planId];
+          return next;
+        });
+      }
       await onIncidentUpdated();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -116,6 +154,8 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
       setExecBusy(null);
     }
   };
+
+  const pinnedCount = Object.values(pinnedNodes).filter(Boolean).length;
 
   return (
     <div className="space-y-4">
@@ -142,7 +182,7 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
 
         {actionError && (
           <div className="mx-4 mt-3 px-3 py-2 rounded bg-rose-950/60 border border-rose-700 text-xs text-rose-200">
-            RBAC / Execution Guard: {actionError}
+            Guardrail Notice: {actionError}
           </div>
         )}
 
@@ -188,7 +228,7 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {plan.requires_commander_approval && !token && (
+                    {plan.requires_commander_approval && plan.safety_approved && !token && (
                       <button
                         type="button"
                         onClick={() => handleIssueApproval(plan.plan_id)}
@@ -219,7 +259,6 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {/* Counterfactual Predicted Impact Metrics */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono pt-1">
                   <div className="bg-slate-950/70 border border-slate-800/80 rounded px-2.5 py-1.5">
                     <span className="text-slate-500 block text-[10px]">SLA Breach Δ</span>
@@ -251,7 +290,7 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
 
                 {token && (
                   <div className="text-[11px] font-mono text-emerald-300 bg-emerald-950/30 border border-emerald-800/60 rounded px-2.5 py-1">
-                    ✓ Commander Approval Token Ready: {token}
+                    ✓ Single-Use Commander Approval Token Ready: {token}
                   </div>
                 )}
 
@@ -266,7 +305,6 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
             );
           })}
 
-          {/* Remediation Execution Receipts (Including Scenario 3 Rollback & Fallback) */}
           {incident.remediation_history.length > 0 && (
             <div className="pt-2 space-y-2.5 border-t border-slate-800">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
@@ -340,21 +378,39 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
 
       {/* Interactive Pearl do(X := x) Digital Twin Sandbox */}
       <div className="bg-[#0B0F17] border border-slate-800/90 rounded-lg overflow-hidden">
-        <div className="px-4 py-2.5 bg-[#0F1520] border-b border-slate-800 flex items-center justify-between">
+        <div className="px-4 py-2.5 bg-[#0F1520] border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Sliders className="w-4 h-4 text-cyan-400" />
             <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
               Interactive Pearl do(X := x) Digital Twin Sandbox
             </h2>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
+              {pinnedCount} pinned intervention{pinnedCount === 1 ? '' : 's'}
+            </span>
           </div>
-          <button
-            type="button"
-            disabled={simBusy}
-            onClick={runSandboxDo}
-            className="px-3 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-500/50 text-xs font-semibold text-cyan-200 transition"
-          >
-            {simBusy ? 'Simulating 64 Rollouts...' : 'Simulate do(X) Intervention'}
-          </button>
+
+          <div className="flex items-center gap-2">
+            {pinnedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPinnedNodes({});
+                  setSimResult(null);
+                }}
+                className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300"
+              >
+                Clear Pins
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={simBusy}
+              onClick={runSandboxDo}
+              className="px-3 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-500/50 text-xs font-semibold text-cyan-200 transition"
+            >
+              {simBusy ? 'Simulating 64 Rollouts...' : 'Simulate do(X) Intervention'}
+            </button>
+          </div>
         </div>
 
         <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
@@ -366,28 +422,43 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
               const max = meta.upper_bound;
               const step = nid === 'optical_rx_power_04b' ? 0.2 : 1;
               const val = sliderValues[nid] ?? meta.nominal_mean;
+              const isPinned = Boolean(pinnedNodes[nid]);
 
               return (
                 <div key={nid} className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-300 font-medium">{meta.label}</span>
-                    <span className="font-mono text-cyan-300">
-                      do({nid}) = {val} {meta.unit}
+                  <div className="flex items-center justify-between text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPinnedNodes((prev) => ({ ...prev, [nid]: !prev[nid] }))
+                      }
+                      className={`flex items-center gap-1 font-medium ${
+                        isPinned ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                      title="Toggle whether this node is clamped via do(X := x) or evolves freely via structural parents"
+                    >
+                      <Pin className="w-3 h-3" />
+                      <span>{meta.label}</span>
+                    </button>
+                    <span className={`font-mono ${isPinned ? 'text-cyan-300 font-semibold' : 'text-slate-500'}`}>
+                      {isPinned ? `do(${val} ${meta.unit})` : `free (${val} ${meta.unit})`}
                     </span>
                   </div>
                   <input
                     type="range"
+                    aria-label={meta.label}
                     min={min}
                     max={max}
                     step={step}
                     value={val}
-                    onChange={(e) =>
-                      setSliderValues((prev) => ({
-                        ...prev,
-                        [nid]: parseFloat(e.target.value),
-                      }))
-                    }
-                    className="w-full accent-cyan-400 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                    onChange={(e) => {
+                      const nextVal = parseFloat(e.target.value);
+                      setSliderValues((prev) => ({ ...prev, [nid]: nextVal }));
+                      setPinnedNodes((prev) => ({ ...prev, [nid]: true }));
+                    }}
+                    className={`w-full cursor-pointer h-1.5 rounded-lg ${
+                      isPinned ? 'accent-cyan-400 bg-slate-700' : 'accent-slate-500 bg-slate-800/80'
+                    }`}
                   />
                 </div>
               );
@@ -431,9 +502,9 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="p-2 rounded bg-slate-950 border border-slate-800">
-                    <div className="text-[10px] text-slate-500">Worker Pool Util</div>
+                    <div className="text-[10px] text-slate-500">CDU Coolant Flow</div>
                     <div className="text-slate-200 font-bold">
-                      {simResult.predicted_post_metrics.worker_pool_sat}%
+                      {simResult.predicted_post_metrics.cdu_coolant_flow} L/min
                     </div>
                   </div>
                 </div>
@@ -445,9 +516,9 @@ export const CounterfactualAndExecution: React.FC<Props> = ({
               </>
             ) : (
               <div className="text-center text-xs text-slate-400 py-6 space-y-1">
-                <p className="font-medium text-slate-300">Adjust Physical & Compute Setpoints</p>
+                <p className="font-medium text-slate-300">True Graph-Surgical Pearl do(X := x) Simulator</p>
                 <p className="text-[11px]">
-                  Click “Simulate do(X) Intervention” to sever incoming causal edges and project downstream SLAs & temperatures before touching hardware.
+                  Pinned sliders sever incoming edges (`do`), while unpinned downstream mediators evolve naturally via structural equations. Click “Simulate do(X) Intervention”.
                 </p>
               </div>
             )}

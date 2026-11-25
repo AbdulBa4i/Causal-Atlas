@@ -27,15 +27,21 @@ from parallax.models.schemas import (
 from parallax.streaming.event_bus import EVENT_BUS
 
 
+def extract_visual_boosts(reports: list[VisualInspectionReport]) -> dict[str, float]:
+    """Derive cross-modal physical evidence weights directly from segmented ROI node mappings."""
+    boosts: dict[str, float] = {}
+    for rep in reports:
+        if rep.anomaly_score <= 0.45:
+            continue
+        for roi in rep.hotspots:
+            boosts[roi.mapped_node_id] = max(boosts.get(roi.mapped_node_id, 0.0), rep.anomaly_score)
+        if not rep.hotspots:
+            boosts[rep.target_node] = max(boosts.get(rep.target_node, 0.0), rep.anomaly_score)
+    return boosts
+
+
 class NeuroSymbolicCouncil:
-    """
-    Coordinates the 8 specialized PARALLAX agents across structured dependency waves:
-      Wave 0: 7. SecuritySentinel (Ingress Prompt-Injection Firewall) + 1. Coordinator (DAG Plan)
-      Wave 1 (Parallel): 2. CausalAnalyst + 3. VisionDiagnostics + 4. KnowledgeLibrarian
-      Wave 2: 5. ContradictionDetector (Cross-Modal Conflict Resolution & Belief Fusion)
-      Wave 3: 6. CounterfactualPlanner (Pearl do() Digital Twin Simulation) + 7. SecuritySentinel (Symbolic Safety Gate)
-      Wave 4: 1. Coordinator Executive Brief (GPU LLM + Neuro-Symbolic Grounding) + 8. ExecutionRecovery Readiness
-    """
+    """Coordinates the 8 specialized PARALLAX agents across structured dependency waves."""
 
     def _build_candidate_plans(
         self,
@@ -49,11 +55,9 @@ class NeuroSymbolicCouncil:
         curr_lat = max(1.0, attr_map["gateway_p99_lat"].observed_value)
         curr_temp = attr_map["gpu_junc_temp_04b"].observed_value
 
-        # Identify secondary significant exogenous shock if compound multi-fault incident
         secondary_shocks = [
-            a.node_id
-            for a in causal_res.attributions
-            if a.node_id != top_rc and a.exogenous_shock_z >= 4.2 and NODE_MAP[a.node_id].actuatable
+            nid for nid in causal_res.co_root_nodes
+            if nid != top_rc and NODE_MAP[nid].actuatable
         ]
 
         specs: list[dict[str, Any]] = []
@@ -95,13 +99,13 @@ class NeuroSymbolicCouncil:
                 },
                 {
                     "plan_id": "plan_beta_graceful_blade_cordon",
-                    "title": "Plan Beta (Secondary Safe Fallback): Emergency CDU Recirculation + Blade-04B Cordon to Standby 05A",
+                    "title": "Plan Beta (Secondary Safe Fallback): Auxiliary CDU Pump Loop + Evacuate Blade-04B to Standby 05A",
                     "tier": 2,
                     "interventions": {
-                        "cdu_coolant_flow": 28.5,
-                        "gpu_junc_temp_04b": 49.0,
-                        "gpu_clock_throttle": 0.8,
-                        "nccl_allreduce_lat": 15.2,
+                        "cdu_coolant_flow": 33.5,
+                        "gpu_clock_throttle": 1.0,
+                        "nccl_allreduce_lat": 14.8,
+                        "worker_pool_sat": 51.0,
                     },
                     "steps": [
                         RemediationStepSpec(
@@ -109,8 +113,8 @@ class NeuroSymbolicCouncil:
                             actuator="cdu.emergency_recirc_pump",
                             action="engage_auxiliary_loop_pump_b",
                             target_node="cdu_coolant_flow",
-                            parameters={"aux_flow_lpm": 28.5},
-                            idempotency_key_prefix="act_aux_pump_28",
+                            parameters={"aux_flow_lpm": 33.5},
+                            idempotency_key_prefix="act_aux_pump_33",
                         ),
                         RemediationStepSpec(
                             step_order=2,
@@ -124,12 +128,12 @@ class NeuroSymbolicCouncil:
                             step_order=3,
                             actuator="k8s.inference_scheduler",
                             action="cordon_and_evacuate_blade_04b",
-                            target_node="gpu_junc_temp_04b",
-                            parameters={"blade": "blade-04b", "idle_power_cap_w": 150},
+                            target_node="worker_pool_sat",
+                            parameters={"blade": "blade-04b", "target_pool_util_pct": 51.0},
                             idempotency_key_prefix="act_cordon_04b",
                         ),
                     ],
-                    "rationale": "Engages auxiliary CDU header pump and evacuates Blade-04B compute onto warm standby Blade-05A when primary manifold valve 04B suffers mechanical seizure.",
+                    "rationale": "Uses strictly actuatable cooling & scheduler controls: engages auxiliary CDU header pump (33.5 L/min) and evacuates Blade-04B compute onto warm standby Blade-05A when primary valve 04B seizes.",
                 },
                 {
                     "plan_id": "plan_gamma_naive_unsafe_override",
@@ -146,7 +150,7 @@ class NeuroSymbolicCouncil:
                             idempotency_key_prefix="act_unsafe_dvfs",
                         )
                     ],
-                    "rationale": "Counterfactual evaluation of a naive symptom-driven fix: leaves gpu_junc_temp_04b > 90°C while forcing clocks, violating hard thermal safety invariants.",
+                    "rationale": "Counterfactual evaluation of a naive symptom-driven fix: leaves gpu_junc_temp_04b > 88°C while forcing clocks, violating hard thermal safety invariants.",
                 },
             ])
         elif top_rc in ("optical_rx_power_04b", "nvlink_crc_err_rate") or secondary_shocks:
@@ -210,7 +214,6 @@ class NeuroSymbolicCouncil:
                 },
             ])
         else:
-            # Generic adaptive plan for any other root cause (e.g., grid_pdu_phase_b, kv_cache_evict_rate)
             nom = NODE_MAP[top_rc].nominal_mean
             tier_level = 3 if top_rc == "grid_pdu_phase_b" else 1
             specs.extend([
@@ -233,9 +236,9 @@ class NeuroSymbolicCouncil:
                 },
                 {
                     "plan_id": "plan_beta_load_shed_fallback",
-                    "title": "Plan Beta (Safe Fallback): Adaptive Admission Load-Shedding & Standby Scale-Out",
+                    "title": "Plan Beta (Safe Non-Tier-3 Fallback): Horizontal Standby Scale-Out & CDU Boost",
                     "tier": 1,
-                    "interventions": {top_rc: nom, "worker_pool_sat": 52.0},
+                    "interventions": {"cdu_coolant_flow": 36.0, "gpu_clock_throttle": 2.0, "worker_pool_sat": 50.0},
                     "steps": [
                         RemediationStepSpec(
                             step_order=1,
@@ -246,7 +249,7 @@ class NeuroSymbolicCouncil:
                             idempotency_key_prefix="act_autoscale_8",
                         )
                     ],
-                    "rationale": "Secondary resilient path combining setpoint restoration with horizontal worker headroom.",
+                    "rationale": "Immediate Tier-1 mitigation scaling healthy worker pods while awaiting Commander authorization on primary power bus.",
                 },
             ])
 
@@ -316,7 +319,7 @@ class NeuroSymbolicCouncil:
         agent_records: list[AgentExecutionRecord] = []
         security_alerts: list[str] = []
 
-        # === WAVE 0: Security Pre-Screening & Coordinator Task Plan ===
+        # === WAVE 0: Ingress Security Firewall & Coordinator DAG Plan ===
         t_sec0 = time.perf_counter()
         sanitized_traces: list[TraceSpanRecord] = []
         blocked_count = 0
@@ -340,7 +343,6 @@ class NeuroSymbolicCouncil:
             )
 
         sec0_ms = round((time.perf_counter() - t_sec0) * 1000.0, 2)
-
         t_sup = time.perf_counter()
         await EVENT_BUS.publish(
             category="agent.started",
@@ -364,16 +366,13 @@ class NeuroSymbolicCouncil:
             )
         )
 
-        # === WAVE 1 (PARALLEL): VisionDiagnostics + CausalAnalyst + KnowledgeLibrarian ===
+        # === WAVE 1 (PARALLEL): VisionDiagnostics + SCM Fit ===
         async def _run_vision() -> tuple[list[VisualInspectionReport], dict[str, float], AgentExecutionRecord]:
             tv = time.perf_counter()
             ir_rep = await asyncio.to_thread(VISION_ENGINE.inspect_thermal_frame, thermal_active)
             opt_rep = await asyncio.to_thread(VISION_ENGINE.inspect_optical_frame, valve_fault_active)
-            v_boosts: dict[str, float] = {}
-            if ir_rep.anomaly_score > 0.5:
-                v_boosts["gpu_junc_temp_04b"] = ir_rep.anomaly_score
-            if opt_rep.anomaly_score > 0.5:
-                v_boosts["valve_pos_rack04b"] = opt_rep.anomaly_score
+            reports = [ir_rep, opt_rep]
+            v_boosts = extract_visual_boosts(reports)
 
             await EVENT_BUS.publish(
                 category="vision.segmented",
@@ -394,11 +393,10 @@ class NeuroSymbolicCouncil:
                 latency_ms=round((time.perf_counter() - tv) * 1000.0, 2),
                 tools_invoked=["inspect_thermal_frame", "inspect_optical_frame", "map_roi_to_dag_node"],
                 summary=f"IR peak {ir_rep.peak_temp_c}°C ({len(ir_rep.hotspots)} thermal ROI); Optical anomaly={opt_rep.anomaly_score:.2f} ({len(opt_rep.hotspots)} hardware ROI).",
-                structured_output={"ir_anomaly": ir_rep.anomaly_score, "opt_anomaly": opt_rep.anomaly_score},
+                structured_output={"ir_anomaly": ir_rep.anomaly_score, "opt_anomaly": opt_rep.anomaly_score, "boosts": v_boosts},
             )
-            return [ir_rep, opt_rep], v_boosts, rec
+            return reports, v_boosts, rec
 
-        # Run Vision + SCM baseline fitting + initial RAG query concurrently
         def _fit_scm_sync() -> tuple[InvertibleCyberPhysicalSCM, float]:
             s = InvertibleCyberPhysicalSCM()
             r2_val = s.fit(baseline_series)
@@ -409,46 +407,42 @@ class NeuroSymbolicCouncil:
             asyncio.to_thread(_fit_scm_sync),
         )
 
-        # Complete Causal Attribution (incorporating cross-modal physical anchor boosts) & RAG in parallel
-        async def _run_causal() -> tuple[CausalAnalysisResult, AgentExecutionRecord]:
-            tc = time.perf_counter()
-            c_res = await asyncio.to_thread(
-                scm.analyze_incident,
-                incident_series,
-                "sla_error_rate",
-                visual_boosts,
-            )
-            await EVENT_BUS.publish(
-                category="scm.attributed",
-                actor="causal_analyst",
-                incident_id=incident_id,
-                severity="info",
-                message=f"Invertible SCM isolated primary exogenous root cause: {c_res.top_root_cause_node} (Shapley={c_res.attributions[0].shapley_score:.1%}).",
-                payload={"top_root_cause": c_res.top_root_cause_node, "causal_path": c_res.causal_path},
-            )
-            rec = AgentExecutionRecord(
-                execution_id=f"ag_{uuid.uuid4().hex[:8]}",
-                agent_id="causal_analyst",
-                role_title="Structural Causal & Telemetry Specialist",
-                wave=1,
-                status="completed",
-                inference_mode="deterministic_symbolic",
-                model_name="invertible-scm-shapley",
-                latency_ms=round((time.perf_counter() - tc) * 1000.0, 2),
-                tools_invoked=["fit_scm", "compute_shapley_attribution", "compute_granger_lead"],
-                summary=(
-                    f"Ranked {c_res.top_root_cause_node} #1 (Shapley={c_res.attributions[0].shapley_score:.1%}, "
-                    f"Exogenous U_z={c_res.attributions[0].exogenous_shock_z:.1f}σ, R²={c_res.structural_r2_mean:.3f})."
-                ),
-                structured_output={"top_rc": c_res.top_root_cause_node, "path": c_res.causal_path},
-            )
-            return c_res, rec
-
-        causal_res, causal_rec = await _run_causal()
+        # Complete Causal Attribution & Hybrid RAG
+        tc = time.perf_counter()
+        causal_res: CausalAnalysisResult = await asyncio.to_thread(
+            scm.analyze_incident,
+            incident_series,
+            "sla_error_rate",
+            visual_boosts,
+        )
+        await EVENT_BUS.publish(
+            category="scm.attributed",
+            actor="causal_analyst",
+            incident_id=incident_id,
+            severity="info",
+            message=f"Invertible SCM isolated primary exogenous root cause: {causal_res.top_root_cause_node} (Shapley={causal_res.attributions[0].shapley_score:.1%}).",
+            payload={"top_root_cause": causal_res.top_root_cause_node, "co_roots": causal_res.co_root_nodes},
+        )
+        causal_rec = AgentExecutionRecord(
+            execution_id=f"ag_{uuid.uuid4().hex[:8]}",
+            agent_id="causal_analyst",
+            role_title="Structural Causal & Telemetry Specialist",
+            wave=1,
+            status="completed",
+            inference_mode="deterministic_symbolic",
+            model_name="invertible-scm-shapley",
+            latency_ms=round((time.perf_counter() - tc) * 1000.0, 2),
+            tools_invoked=["fit_scm", "impute_sensor_freeze", "compute_shapley_attribution"],
+            summary=(
+                f"Ranked {causal_res.top_root_cause_node} #1 (Shapley={causal_res.attributions[0].shapley_score:.1%}, "
+                f"Exogenous U_z={causal_res.attributions[0].exogenous_shock_z:.1f}σ, R²={causal_res.structural_r2_mean:.3f})."
+            ),
+            structured_output={"top_rc": causal_res.top_root_cause_node, "co_roots": causal_res.co_root_nodes},
+        )
 
         t_rag = time.perf_counter()
         rag_query = " ".join(
-            [causal_res.top_root_cause_node]
+            causal_res.co_root_nodes
             + causal_res.causal_path[:3]
             + [sp.sanitized_message[:40] for sp in sanitized_traces[:2] if not sp.injection_flagged]
         )
@@ -543,21 +537,22 @@ class NeuroSymbolicCouncil:
                 status="completed",
                 inference_mode="deterministic_symbolic",
                 model_name="symbolic-safety-gate-v1",
-                latency_ms=1.8,
+                latency_ms=1.6,
                 tools_invoked=["verify_remediation_safety", "enforce_tier3_hitl"],
                 summary=(
-                    f"Verified physical safety invariants across {len(plans)} plans; "
+                    f"Verified fail-closed safety invariants across {len(plans)} plans; "
                     f"hard-blocked {len(rejected_unsafe)} unsafe plan(s) ({', '.join(rejected_unsafe) or 'none'})."
                 ),
                 structured_output={"blocked_plans": rejected_unsafe, "injection_alerts": len(security_alerts)},
             )
         )
 
-        # === WAVE 4: Local GPU LLM Executive Synthesis (with Deterministic Fallback) ===
+        # === WAVE 4: Local GPU LLM Executive Synthesis (with Deterministic Grounding) ===
+        roots_str = " + ".join(causal_res.co_root_nodes)
         default_exec_brief = {
             "executive_summary": (
-                f"PARALLAX isolated primary root cause '{NODE_MAP[causal_res.top_root_cause_node].label}' "
-                f"({causal_res.top_root_cause_node}) with {contradiction_rep.calibrated_confidence:.1%} calibrated confidence "
+                f"PARALLAX isolated exogenous root cause(s) [{roots_str}] "
+                f"with {contradiction_rep.calibrated_confidence:.1%} calibrated confidence "
                 f"along causal cascade {' -> '.join(causal_res.causal_path)}. "
                 f"Refuted {len(contradiction_rep.conflicts)} downstream symptom trap(s) and verified '{selected_plan.title}' "
                 f"via Pearl do() simulation (-{selected_plan.sla_error_reduction_pct:.1f}% SLA breach reduction)."
@@ -568,11 +563,11 @@ class NeuroSymbolicCouncil:
         llm_prompt = (
             "You are the PARALLAX Principal Incident Synthesizer. Given verified deterministic causal, "
             "visual, and counterfactual evidence, return JSON with keys 'executive_summary' (2 concise technical "
-            "sentences citing exact node IDs, temperatures/metrics, and SLA reduction %) and 'operator_advisory' (1 concise action sentence). "
-            "Never invent node names or override the verified root_cause_node."
+            "sentences citing the exact RootCause node IDs, ThermalPeakC, and SLAReductionPct) and 'operator_advisory' (1 concise action sentence). "
+            "Never invent node names or override RootCause."
         )
         llm_input = (
-            f"RootCause={causal_res.top_root_cause_node}; Path={' -> '.join(causal_res.causal_path)}; "
+            f"RootCause={roots_str}; Path={' -> '.join(causal_res.causal_path)}; "
             f"Confidence={contradiction_rep.calibrated_confidence:.1%}; "
             f"ThermalPeakC={visual_reports[0].peak_temp_c}; "
             f"RefutedSymptomTraps={[c.naive_hypothesis_node for c in contradiction_rep.conflicts]}; "

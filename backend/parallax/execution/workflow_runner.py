@@ -1,4 +1,4 @@
-"""Transactional Self-Healing Workflow Runner with Idempotency, Circuit Breaker, Rollback, HITL Gate & Signed Webhooks."""
+"""Transactional Self-Healing Workflow Runner with Atomic Idempotency, HITL TTL, Circuit Breaker, Rollback & Failover."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import secrets
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from parallax.config import SETTINGS
 from parallax.db.database import DatabaseManager, DB
@@ -22,17 +22,11 @@ from parallax.models.schemas import (
 )
 from parallax.streaming.event_bus import EVENT_BUS
 
+HITL_TOKEN_TTL_SECONDS = 900.0
+
 
 class SelfHealingWorkflowRunner:
-    """
-    Executes approved remediation plans with:
-      - Hard Symbolic Safety Gate enforcement (refuses unsafe plans)
-      - Tier-3 Human-in-the-Loop (HITL) cryptographic token verification
-      - SQLite-backed idempotency protection
-      - Controlled downstream actuator fault detection, circuit breaker, reverse-order rollback,
-        and autonomous failover to the highest-utility verified secondary plan (Scenario 3)
-      - HMAC-SHA256 outbound webhook signing & SHA-256 hash-chained audit ledger recording
-    """
+    """Executes approved remediation plans with fail-closed symbolic safety, atomic idempotency, and self-healing failover."""
 
     def __init__(self, db: DatabaseManager | None = None, ledger: AuditLedger | None = None) -> None:
         self.db = db or DB
@@ -40,11 +34,18 @@ class SelfHealingWorkflowRunner:
 
     def issue_commander_approval(
         self,
-        incident_id: str,
+        incident: IncidentDetail,
         plan_id: str,
         approved_by: str,
         justification: str,
     ) -> dict[str, str]:
+        plans_by_id = {p.plan_id: p for p in incident.counterfactual_plans}
+        if plan_id not in plans_by_id:
+            raise ValueError(f"Unknown plan_id '{plan_id}' on incident {incident.incident_id}.")
+        plan = plans_by_id[plan_id]
+        if not plan.safety_approved:
+            raise ValueError(f"Cannot issue HITL approval for safety-blocked plan '{plan_id}'.")
+
         token = f"hitl_{secrets.token_hex(12)}"
         now = datetime.now(timezone.utc).isoformat()
         with self.db.write_tx() as conn:
@@ -53,17 +54,17 @@ class SelfHealingWorkflowRunner:
                 INSERT INTO hitl_approvals (approval_token, incident_id, plan_id, approved_by, justification, created_at, consumed)
                 VALUES (?, ?, ?, ?, ?, ?, 0)
                 """,
-                (token, incident_id, plan_id, approved_by, justification, now),
+                (token, incident.incident_id, plan_id, approved_by, justification, now),
             )
         audit = self.ledger.append(
             event_type="governance.commander_approval_issued",
             actor=approved_by,
-            incident_id=incident_id,
-            payload={"plan_id": plan_id, "justification": justification, "token_prefix": token[:12]},
+            incident_id=incident.incident_id,
+            payload={"plan_id": plan_id, "justification": justification[:200], "token_prefix": token[:12]},
         )
         return {
             "approval_token": token,
-            "incident_id": incident_id,
+            "incident_id": incident.incident_id,
             "plan_id": plan_id,
             "audit_entry_hash": audit["entry_hash"],
         }
@@ -80,6 +81,11 @@ class SelfHealingWorkflowRunner:
                 return False, "Invalid or mismatched HITL approval token."
             if int(row["consumed"]) == 1:
                 return False, "HITL approval token has already been consumed (replay blocked)."
+
+            created_dt = datetime.fromisoformat(str(row["created_at"]))
+            if (datetime.now(timezone.utc) - created_dt) > timedelta(seconds=HITL_TOKEN_TTL_SECONDS):
+                return False, "HITL approval token has expired (TTL 15m)."
+
             conn.execute(
                 "UPDATE hitl_approvals SET consumed = 1 WHERE approval_token = ?",
                 (token,),
@@ -99,16 +105,24 @@ class SelfHealingWorkflowRunner:
             raise ValueError(f"Unknown plan_id '{requested_plan_id}' for incident {incident.incident_id}.")
 
         primary_plan = plans_by_id[requested_plan_id]
-
-        # Idempotency check (for identical non-fault executions)
         idem_master = f"exec:{incident.incident_id}:{requested_plan_id}:fail={int(simulate_actuator_failure)}:tok={approval_token or 'none'}"
-        with self.db.read_conn() as conn:
+
+        # Atomic idempotency check / reservation inside BEGIN IMMEDIATE
+        with self.db.write_tx() as conn:
             existing = conn.execute(
-                "SELECT response_json FROM idempotency_registry WHERE idempotency_key = ?",
+                "SELECT status, response_json FROM idempotency_registry WHERE idempotency_key = ?",
                 (idem_master,),
             ).fetchone()
-            if existing is not None:
+            if existing is not None and str(existing["status"]) != "in_progress":
                 return RemediationReceipt.model_validate_json(existing["response_json"])
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO idempotency_registry (idempotency_key, incident_id, status, response_json, created_at)
+                    VALUES (?, ?, 'in_progress', '{}', ?)
+                    """,
+                    (idem_master, incident.incident_id, datetime.now(timezone.utc).isoformat()),
+                )
 
         # 1. Hard Symbolic Safety Check
         if not primary_plan.safety_approved:
@@ -125,7 +139,7 @@ class SelfHealingWorkflowRunner:
                 severity="critical",
                 message=f"Hard-blocked unsafe remediation '{primary_plan.title}': {'; '.join(primary_plan.safety_violations)}",
             )
-            return RemediationReceipt(
+            receipt = RemediationReceipt(
                 execution_id=f"rem_{uuid.uuid4().hex[:8]}",
                 incident_id=incident.incident_id,
                 requested_plan_id=requested_plan_id,
@@ -136,6 +150,8 @@ class SelfHealingWorkflowRunner:
                 steps=[],
                 audit_entry_hash=audit["entry_hash"],
             )
+            self._finalize_idempotency(idem_master, incident.incident_id, receipt)
+            return receipt
 
         # 2. Tier-3 HITL Governance Gate
         approved_by = f"auto_policy({actor_role})"
@@ -158,6 +174,9 @@ class SelfHealingWorkflowRunner:
                     severity="warning",
                     message=f"Tier-3 plan '{primary_plan.title}' held at HITL gate: {reason_or_approver}",
                 )
+                # Remove temporary reservation when awaiting token so future attempt without token still logs cleanly
+                with self.db.write_tx() as conn:
+                    conn.execute("DELETE FROM idempotency_registry WHERE idempotency_key = ?", (idem_master,))
                 return RemediationReceipt(
                     execution_id=f"rem_{uuid.uuid4().hex[:8]}",
                     incident_id=incident.incident_id,
@@ -178,7 +197,7 @@ class SelfHealingWorkflowRunner:
         fallback_triggered = False
         circuit_tripped = False
 
-        if not simulate_actuator_failure:
+        if not simulate_actuator_failure or not primary_plan.steps:
             for st in primary_plan.steps:
                 t_s = time.perf_counter()
                 idem_step = f"{incident.incident_id}:{st.idempotency_key_prefix}"
@@ -203,7 +222,6 @@ class SelfHealingWorkflowRunner:
                 )
             overall_status = "completed"
         else:
-            # Scenario 3: Step 1 partially stages or Step 2 encounters physical/DCS actuator timeout!
             first_step = primary_plan.steps[0]
             step_receipts.append(
                 ExecutedStepReceipt(
@@ -219,7 +237,6 @@ class SelfHealingWorkflowRunner:
             fault_actuator = primary_plan.steps[1].actuator if len(primary_plan.steps) > 1 else first_step.actuator
             fault_action = primary_plan.steps[1].action if len(primary_plan.steps) > 1 else "confirm_setpoint_lock"
 
-            # Controlled Fault Detected!
             circuit_tripped = True
             step_receipts.append(
                 ExecutedStepReceipt(
@@ -240,27 +257,26 @@ class SelfHealingWorkflowRunner:
                 message=f"Controlled fault detected on {fault_actuator}: mechanical seizure timeout! Tripping circuit breaker & initiating transactional rollback.",
             )
 
-            # Reverse-order Rollback of Step 1
-            step_receipts.append(
-                ExecutedStepReceipt(
-                    step_order=3,
-                    actuator=first_step.actuator,
-                    action=f"rollback:{first_step.rollback_action}",
-                    idempotency_key=f"{incident.incident_id}:rb_{first_step.idempotency_key_prefix}",
-                    status="rolled_back",
-                    detail="Cleanly de-energized stuck primary solenoid coil and isolated primary actuator circuit.",
-                    duration_ms=5.1,
+            if first_step.reversible:
+                step_receipts.append(
+                    ExecutedStepReceipt(
+                        step_order=3,
+                        actuator=first_step.actuator,
+                        action=f"rollback:{first_step.rollback_action}",
+                        idempotency_key=f"{incident.incident_id}:rb_{first_step.idempotency_key_prefix}",
+                        status="rolled_back",
+                        detail="Cleanly de-energized stuck primary solenoid coil and isolated primary actuator circuit.",
+                        duration_ms=5.1,
+                    )
                 )
-            )
-            await EVENT_BUS.publish(
-                category="execution.rollback",
-                actor="execution_recovery",
-                incident_id=incident.incident_id,
-                severity="warning",
-                message=f"Rolled back partial state on {first_step.actuator}; selecting highest-utility safety-approved fallback plan.",
-            )
+                await EVENT_BUS.publish(
+                    category="execution.rollback",
+                    actor="execution_recovery",
+                    incident_id=incident.incident_id,
+                    severity="warning",
+                    message=f"Rolled back partial state on {first_step.actuator}; selecting highest-utility safety-approved fallback plan.",
+                )
 
-            # Select next safe non-Tier-3 fallback plan
             fallback_candidates = [
                 p for p in incident.counterfactual_plans
                 if p.plan_id != primary_plan.plan_id and p.safety_approved and not p.requires_commander_approval
@@ -292,7 +308,6 @@ class SelfHealingWorkflowRunner:
             else:
                 overall_status = "blocked"
 
-        # 4. Compute HMAC-SHA256 Signed Outbound Webhook Payload
         webhook_body = json.dumps(
             {
                 "incident_id": incident.incident_id,
@@ -309,7 +324,6 @@ class SelfHealingWorkflowRunner:
             hashlib.sha256,
         ).hexdigest()
 
-        # 5. Append Immutable Audit Ledger Block
         audit_entry = self.ledger.append(
             event_type=f"execution.{overall_status}",
             actor=approved_by,
@@ -340,6 +354,10 @@ class SelfHealingWorkflowRunner:
             audit_entry_hash=audit_entry["entry_hash"],
         )
 
+        self._finalize_idempotency(idem_master, incident.incident_id, receipt)
+        return receipt
+
+    def _finalize_idempotency(self, key: str, incident_id: str, receipt: RemediationReceipt) -> None:
         with self.db.write_tx() as conn:
             conn.execute(
                 """
@@ -347,15 +365,13 @@ class SelfHealingWorkflowRunner:
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (
-                    idem_master,
-                    incident.incident_id,
-                    overall_status,
+                    key,
+                    incident_id,
+                    receipt.overall_status,
                     receipt.model_dump_json(),
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
-
-        return receipt
 
 
 WORKFLOW_RUNNER = SelfHealingWorkflowRunner()

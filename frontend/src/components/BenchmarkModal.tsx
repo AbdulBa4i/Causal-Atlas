@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BarChart3, CheckCircle2, X, XCircle } from 'lucide-react';
 import type { BenchmarkResponse } from '../types/parallax';
 
@@ -11,15 +11,29 @@ interface Props {
 }
 
 export const BenchmarkModal: React.FC<Props> = ({ open, onClose, data, running, onRun }) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="benchmark-dialog-title"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+    >
       <div className="bg-[#0B0F18] border border-slate-700 rounded-lg max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
         <div className="px-5 py-3.5 bg-[#101624] border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <BarChart3 className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-white">
+            <h2 id="benchmark-dialog-title" className="text-sm font-semibold text-white">
               Empirical Multi-Baseline Benchmark Suite (12 Cyber-Physical Fault Cascades)
             </h2>
           </div>
@@ -34,6 +48,7 @@ export const BenchmarkModal: React.FC<Props> = ({ open, onClose, data, running, 
             </button>
             <button
               type="button"
+              aria-label="Close benchmark modal"
               onClick={onClose}
               className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
             >

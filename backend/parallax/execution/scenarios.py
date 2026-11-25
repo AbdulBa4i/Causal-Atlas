@@ -1,19 +1,22 @@
-"""Reproducible Multimodal Cyber-Physical Demonstration Scenarios & Incident Service."""
+"""Reproducible Multimodal Cyber-Physical Scenarios, Custom Ingestion, Bounded Twin Cache & Incident Service."""
 
 from __future__ import annotations
 
-import json
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
-from parallax.agents.council import COUNCIL
+from parallax.agents.council import COUNCIL, extract_visual_boosts
 from parallax.core.scm_engine import InvertibleCyberPhysicalSCM
-from parallax.core.topology import generate_calibration_envelope, simulate_cyber_physical_series
+from parallax.core.security_gate import SECURITY_GATE
+from parallax.core.topology import NODE_MAP, NODE_ORDER, generate_calibration_envelope, simulate_cyber_physical_series
 from parallax.db.database import DatabaseManager, DB
 from parallax.db.ledger import AuditLedger, LEDGER
 from parallax.execution.workflow_runner import WORKFLOW_RUNNER
 from parallax.models.schemas import (
+    CustomIngestRequest,
     IncidentDetail,
     RemediationReceipt,
     RoleType,
@@ -62,7 +65,7 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
         "description": (
             "Failure & autonomous recovery workflow: Primary manifold valve bypass actuation encounters a mechanical "
             "solenoid timeout mid-execution. PARALLAX trips the circuit breaker, rolls back partial state, and "
-            "autonomously pivots to Plan Beta (Warm Standby Blade-05A Promotion & Blade-04B Cordon)."
+            "autonomously pivots to Plan Beta (Auxiliary CDU Pump Loop + Standby Blade-05A Evacuation)."
         ),
         "seed": 303,
         "exogenous_shocks": {"valve_pos_rack04b": (14, 29.5)},
@@ -158,18 +161,46 @@ def _build_scenario_traces(scenario_key: str, inject_attack: bool) -> list[Trace
 
 
 class IncidentOrchestrationService:
-    """Manages end-to-end multimodal incident execution, in-memory twin cache, and SQLite persistence."""
+    """Manages end-to-end multimodal incident execution, bounded LRU twin cache, and atomic SQLite persistence."""
 
-    def __init__(self, db: DatabaseManager | None = None, ledger: AuditLedger | None = None) -> None:
+    def __init__(
+        self,
+        db: DatabaseManager | None = None,
+        ledger: AuditLedger | None = None,
+        max_scm_cache: int = 48,
+    ) -> None:
         self.db = db or DB
         self.ledger = ledger or LEDGER
+        self._cache_lock = threading.Lock()
         self._calibration_cache: dict[str, list[float]] | None = None
-        self._scm_cache: dict[str, InvertibleCyberPhysicalSCM] = {}
+        self._scm_cache: OrderedDict[str, InvertibleCyberPhysicalSCM] = OrderedDict()
+        self._max_scm_cache = max_scm_cache
 
     def get_calibration_data(self) -> dict[str, list[float]]:
-        if self._calibration_cache is None:
-            self._calibration_cache = generate_calibration_envelope(n_samples=320, seed=7)
-        return self._calibration_cache
+        with self._cache_lock:
+            if self._calibration_cache is None:
+                self._calibration_cache = generate_calibration_envelope(n_samples=320, seed=7)
+            return self._calibration_cache
+
+    def _put_scm(self, incident_id: str, scm: InvertibleCyberPhysicalSCM) -> None:
+        with self._cache_lock:
+            self._scm_cache[incident_id] = scm
+            self._scm_cache.move_to_end(incident_id)
+            while len(self._scm_cache) > self._max_scm_cache:
+                self._scm_cache.popitem(last=False)
+
+    def _get_scm(self, detail: IncidentDetail) -> InvertibleCyberPhysicalSCM:
+        with self._cache_lock:
+            cached = self._scm_cache.get(detail.incident_id)
+            if cached is not None:
+                self._scm_cache.move_to_end(detail.incident_id)
+                return cached
+
+        scm = InvertibleCyberPhysicalSCM()
+        scm.fit(self.get_calibration_data())
+        scm.last_visual_boosts = extract_visual_boosts(detail.visual_inspections)
+        self._put_scm(detail.incident_id, scm)
+        return scm
 
     def list_scenarios(self) -> list[dict[str, Any]]:
         return list(SCENARIO_CATALOG.values())
@@ -184,18 +215,6 @@ class IncidentOrchestrationService:
         if spec is None:
             raise ValueError(f"Unknown scenario_key '{req.scenario_key}'.")
 
-        incident_id = f"inc_{datetime.now(timezone.utc).strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
-        created_at = datetime.now(timezone.utc).isoformat()
-
-        await EVENT_BUS.publish(
-            category="incident.started",
-            actor=f"api({actor_role})",
-            incident_id=incident_id,
-            severity="warning",
-            message=f"Triggered multimodal investigation for {spec['title']}",
-            payload={"scenario_key": req.scenario_key},
-        )
-
         sim = simulate_cyber_physical_series(
             n_steps=84,
             seed=int(spec["seed"]),
@@ -204,25 +223,110 @@ class IncidentOrchestrationService:
         inject_flag = req.inject_prompt_attack or bool(spec["default_inject_attack"])
         traces = _build_scenario_traces(req.scenario_key, inject_attack=inject_flag)
 
-        council_out = await COUNCIL.run_investigation(
-            incident_id=incident_id,
-            scenario_title=spec["title"],
-            baseline_series=self.get_calibration_data(),
-            incident_series=sim["series"],
-            raw_traces=traces,
-            thermal_active=bool(spec["thermal_active"]),
-            valve_fault_active=bool(spec["valve_fault_active"]),
-            use_live_llm=use_live_llm,
-        )
-
-        self._scm_cache[incident_id] = council_out["scm"]
-        latest_metrics = {k: round(float(v[-1]), 3) for k, v in sim["series"].items()}
-
-        detail = IncidentDetail(
-            incident_id=incident_id,
+        detail = await self._execute_investigation_pipeline(
             scenario_key=req.scenario_key,
             title=spec["title"],
             severity=spec["severity"],
+            series=sim["series"],
+            timestamps=sim["timestamps"],
+            traces=traces,
+            thermal_active=bool(spec["thermal_active"]),
+            valve_fault_active=bool(spec["valve_fault_active"]),
+            actor_role=actor_role,
+            use_live_llm=use_live_llm,
+        )
+
+        should_auto_exec = req.auto_execute_remediation or (req.scenario_key == "scenario_3_actuator_fault_recovery")
+        sim_fault = req.simulate_actuator_failure or bool(spec["default_actuator_fault"])
+        if should_auto_exec:
+            await self.execute_incident_plan(
+                incident_id=detail.incident_id,
+                plan_id=detail.selected_plan_id,
+                actor_role=actor_role,
+                simulate_actuator_failure=sim_fault,
+            )
+            refreshed = self.get_incident(detail.incident_id)
+            if refreshed is not None:
+                detail = refreshed
+
+        return detail
+
+    async def ingest_custom_incident(
+        self,
+        req: CustomIngestRequest,
+        actor_role: RoleType = "operator",
+        use_live_llm: bool = True,
+    ) -> IncidentDetail:
+        # Fill any omitted nodes with nominal baseline trajectories so full 14-node DAG runs cleanly
+        first_len = len(next(iter(req.telemetry_series.values())))
+        nominal_sim = simulate_cyber_physical_series(n_steps=first_len, seed=99)
+        merged_series: dict[str, list[float]] = {}
+        for nid in NODE_ORDER:
+            if nid in req.telemetry_series:
+                if len(req.telemetry_series[nid]) != first_len:
+                    raise ValueError("All supplied telemetry_series arrays must have equal length.")
+                merged_series[nid] = req.telemetry_series[nid]
+            else:
+                merged_series[nid] = nominal_sim["series"][nid]
+
+        clean_title, _ = SECURITY_GATE.scan_and_sanitize_text(req.title)
+        return await self._execute_investigation_pipeline(
+            scenario_key="custom_multimodal_ingest",
+            title=clean_title,
+            severity=req.severity,
+            series=merged_series,
+            timestamps=nominal_sim["timestamps"],
+            traces=req.trace_spans,
+            thermal_active=req.thermal_active,
+            valve_fault_active=req.valve_fault_active,
+            actor_role=actor_role,
+            use_live_llm=use_live_llm,
+        )
+
+    async def _execute_investigation_pipeline(
+        self,
+        scenario_key: str,
+        title: str,
+        severity: str,
+        series: dict[str, list[float]],
+        timestamps: list[str],
+        traces: list[TraceSpanRecord],
+        thermal_active: bool,
+        valve_fault_active: bool,
+        actor_role: RoleType,
+        use_live_llm: bool,
+    ) -> IncidentDetail:
+        incident_id = f"inc_{datetime.now(timezone.utc).strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        created_at = datetime.now(timezone.utc).isoformat()
+
+        await EVENT_BUS.publish(
+            category="incident.started",
+            actor=f"api({actor_role})",
+            incident_id=incident_id,
+            severity="warning",
+            message=f"Triggered multimodal investigation for {title}",
+            payload={"scenario_key": scenario_key},
+        )
+
+        council_out = await COUNCIL.run_investigation(
+            incident_id=incident_id,
+            scenario_title=title,
+            baseline_series=self.get_calibration_data(),
+            incident_series=series,
+            raw_traces=traces,
+            thermal_active=thermal_active,
+            valve_fault_active=valve_fault_active,
+            use_live_llm=use_live_llm,
+        )
+
+        self._put_scm(incident_id, council_out["scm"])
+        latest_metrics = {k: round(float(v[-1]), 3) for k, v in series.items()}
+
+        detail = IncidentDetail(
+            incident_id=incident_id,
+            scenario_key=scenario_key,
+            title=title,
+            severity=severity,  # type: ignore[arg-type]
             status="diagnosed",
             created_at=created_at,
             root_cause_node=council_out["causal_analysis"].top_root_cause_node,
@@ -230,8 +334,8 @@ class IncidentOrchestrationService:
             executive_summary=council_out["executive_summary"],
             security_alerts=council_out["security_alerts"],
             telemetry_latest=latest_metrics,
-            telemetry_series={k: v[-45:] for k, v in sim["series"].items()},
-            timestamps=sim["timestamps"][-45:],
+            telemetry_series={k: v[-45:] for k, v in series.items()},
+            timestamps=timestamps[-45:],
             trace_spans=council_out["sanitized_traces"],
             visual_inspections=council_out["visual_reports"],
             causal_analysis=council_out["causal_analysis"],
@@ -248,35 +352,21 @@ class IncidentOrchestrationService:
             actor="neuro_symbolic_council",
             incident_id=incident_id,
             payload={
-                "scenario_key": req.scenario_key,
+                "scenario_key": scenario_key,
                 "root_cause_node": detail.root_cause_node,
                 "confidence": detail.calibrated_confidence,
                 "selected_plan_id": detail.selected_plan_id,
                 "security_alerts_count": len(detail.security_alerts),
             },
         )
-
         self._save_incident(detail)
-
-        # Auto-execute if requested or if Scenario 3 (to demonstrate autonomous failure recovery out-of-the-box)
-        should_auto_exec = req.auto_execute_remediation or (req.scenario_key == "scenario_3_actuator_fault_recovery")
-        sim_fault = req.simulate_actuator_failure or bool(spec["default_actuator_fault"])
-        if should_auto_exec:
-            receipt = await self.execute_incident_plan(
-                incident_id=incident_id,
-                plan_id=detail.selected_plan_id,
-                actor_role=actor_role,
-                simulate_actuator_failure=sim_fault,
-            )
-            detail = self.get_incident(incident_id)
-            assert detail is not None
 
         await EVENT_BUS.publish(
             category="incident.completed",
             actor="coordinator",
             incident_id=incident_id,
             severity="success",
-            message=f"Completed investigation {incident_id}: root cause={detail.root_cause_node} ({detail.calibrated_confidence:.1%}), status={detail.status}.",
+            message=f"Completed investigation {incident_id}: root cause={detail.root_cause_node} ({detail.calibrated_confidence:.1%}).",
         )
         return detail
 
@@ -335,20 +425,21 @@ class IncidentOrchestrationService:
         if detail is None:
             raise ValueError(f"Incident '{incident_id}' not found.")
 
-        scm = self._scm_cache.get(incident_id)
-        if scm is None:
-            scm = InvertibleCyberPhysicalSCM()
-            scm.fit(self.get_calibration_data())
-            self._scm_cache[incident_id] = scm
+        for k in interventions:
+            if k not in NODE_MAP:
+                raise ValueError(f"Unknown node '{k}'.")
+            if not NODE_MAP[k].actuatable:
+                raise ValueError(f"Node '{k}' is an unactuatable physical/SLA observation; intervene on actuatable upstream controls.")
 
+        scm = self._get_scm(detail)
         pred_mean, pred_ci95 = scm.simulate_do_intervention(detail.telemetry_series, interventions)
-        from parallax.core.security_gate import SECURITY_GATE
 
-        safe_ok, _, violations = SECURITY_GATE.verify_remediation_safety(
+        tier = 3 if "grid_pdu_phase_b" in interventions else 1
+        safe_ok, req_cmdr, violations = SECURITY_GATE.verify_remediation_safety(
             interventions=interventions,
             predicted_post_metrics=pred_mean,
             predicted_ci95_upper=pred_ci95,
-            tier=1,
+            tier=tier,
         )
         curr_sla = max(0.01, detail.telemetry_latest.get("sla_error_rate", 1.0))
         sla_red = max(0.0, min(100.0, ((curr_sla - pred_mean["sla_error_rate"]) / curr_sla) * 100.0))
@@ -361,6 +452,7 @@ class IncidentOrchestrationService:
             "predicted_ci95_upper": pred_ci95,
             "sla_error_reduction_pct": round(sla_red, 1),
             "safety_approved": safe_ok,
+            "requires_commander_approval": req_cmdr,
             "safety_violations": violations,
         }
 
@@ -383,10 +475,29 @@ class IncidentOrchestrationService:
             simulate_actuator_failure=simulate_actuator_failure,
             approval_token=approval_token,
         )
-        new_hist = list(detail.remediation_history) + [receipt]
-        new_status = receipt.overall_status
-        updated = detail.model_copy(update={"status": new_status, "remediation_history": new_hist})
-        self._save_incident(updated)
+
+        # Atomic read-deduplicate-write inside BEGIN IMMEDIATE to prevent lost updates or duplicate replay receipts
+        now = datetime.now(timezone.utc).isoformat()
+        with self.db.write_tx() as conn:
+            row = conn.execute(
+                "SELECT detail_json FROM incidents WHERE incident_id = ?",
+                (incident_id,),
+            ).fetchone()
+            if row is not None:
+                latest_detail = IncidentDetail.model_validate_json(row["detail_json"])
+                existing_ids = {r.execution_id for r in latest_detail.remediation_history}
+                new_hist = (
+                    list(latest_detail.remediation_history)
+                    if receipt.execution_id in existing_ids
+                    else list(latest_detail.remediation_history) + [receipt]
+                )
+                updated = latest_detail.model_copy(
+                    update={"status": receipt.overall_status, "remediation_history": new_hist}
+                )
+                conn.execute(
+                    "UPDATE incidents SET status = ?, updated_at = ?, detail_json = ? WHERE incident_id = ?",
+                    (updated.status, now, updated.model_dump_json(), incident_id),
+                )
         return receipt
 
 

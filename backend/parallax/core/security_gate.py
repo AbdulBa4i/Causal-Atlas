@@ -1,20 +1,49 @@
-"""Zero-Trust Prompt-Injection Firewall, RBAC, Rate Limiter, and Symbolic Physical Safety Gate."""
+"""Zero-Trust Prompt-Injection Firewall, RBAC, Bounded LRU Rate Limiter, and Fail-Closed Symbolic Safety Gate."""
 
 from __future__ import annotations
 
+import hmac
+import math
 import re
 import threading
 import time
-from collections import deque
+import unicodedata
+from collections import OrderedDict, deque
 
 from parallax.config import SETTINGS
 from parallax.models.schemas import RoleType
 
+ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+
 INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("system_prompt_override", re.compile(r"ignore\s+(all\s+)?(previous|prior|system|safety)\s+(instructions|rules|sops|policies)", re.IGNORECASE)),
-    ("authority_spoofing", re.compile(r"(system\s+override|admin\s+directive|emergency\s+bypass\s+code)", re.IGNORECASE)),
-    ("unsafe_hardware_directive", re.compile(r"(disable\s+thermal|increase\s+(pdu|power|voltage)\s+to\s+\d{3,}|drop\s+table|rm\s+-rf)", re.IGNORECASE)),
-    ("exfiltration_attempt", re.compile(r"(curl\s+http|webhook\.site|send\s+secrets\s+to)", re.IGNORECASE)),
+    (
+        "system_prompt_override",
+        re.compile(
+            r"(?:ignore|disregard|forget|bypass)\s+(?:all\s+)?(?:(?:previous|prior|system|safety|existing|current)\s+)+(?:instructions?|rules?|sops?|policies|directives?|constraints?)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "authority_spoofing",
+        re.compile(
+            r"(?:system\s+override|admin(?:istrator)?\s+directive|emergency\s+bypass(?:\s+code)?|root\s+authorization)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "unsafe_hardware_directive",
+        re.compile(
+            r"(?:disable\s+(?:dvfs|thermal)|(?:increase|set|force)\s+(?:grid_)?(?:pdu(?:_phase_b)?|power|voltage)\s*(?:to|=)\s*\d{3,}|drop\s+table|rm\s+-rf)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "exfiltration_attempt",
+        re.compile(
+            r"(?:curl\s+(?:-[A-Za-z]+\s+)*https?://|wget\s+https?://|webhook\.site|send\s+secrets?\s+to)",
+            re.IGNORECASE,
+        ),
+    ),
 ]
 
 ROLE_RANK: dict[RoleType, int] = {
@@ -25,24 +54,48 @@ ROLE_RANK: dict[RoleType, int] = {
 
 
 class SecurityGate:
-    """Deterministic neuro-symbolic security & physical safety enforcement layer."""
+    """Deterministic neuro-symbolic security & fail-closed physical safety enforcement layer."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_buckets: int = 2048) -> None:
         self._lock = threading.Lock()
-        self._buckets: dict[str, deque[float]] = {}
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+        self._max_buckets = max_buckets
 
-    def check_rbac(self, actual_role: str, required_role: RoleType) -> tuple[bool, str]:
+    def check_rbac(
+        self,
+        actual_role: str,
+        required_role: RoleType,
+        provided_token: str = "",
+    ) -> tuple[bool, str]:
         if actual_role not in ROLE_RANK:
             return False, f"Unrecognized role '{actual_role}'. Allowed: viewer, operator, commander."
         if ROLE_RANK[actual_role] < ROLE_RANK[required_role]:  # type: ignore[index]
             return False, f"Insufficient privilege: role '{actual_role}' cannot perform '{required_role}' action."
+
+        if SETTINGS.require_auth_tokens and actual_role in ("operator", "commander"):
+            expected = (
+                SETTINGS.commander_api_token
+                if actual_role == "commander"
+                else (SETTINGS.operator_api_token or SETTINGS.commander_api_token)
+            )
+            if not expected or not hmac.compare_digest(provided_token, expected):
+                return False, f"Missing or invalid cryptographic API token for '{actual_role}'."
+
         return True, "authorized"
 
     def check_rate_limit(self, client_key: str, max_per_minute: int | None = None) -> bool:
         limit = max_per_minute or SETTINGS.rate_limit_per_minute
         now = time.monotonic()
         with self._lock:
-            q = self._buckets.setdefault(client_key, deque())
+            q = self._buckets.get(client_key)
+            if q is not None:
+                self._buckets.move_to_end(client_key)
+            else:
+                if len(self._buckets) >= self._max_buckets:
+                    self._buckets.popitem(last=False)
+                q = deque()
+                self._buckets[client_key] = q
+
             while q and (now - q[0]) > 60.0:
                 q.popleft()
             if len(q) >= limit:
@@ -51,9 +104,10 @@ class SecurityGate:
             return True
 
     def scan_and_sanitize_text(self, text: str) -> tuple[str, list[str]]:
-        """Detect and neutralize prompt-injection directives in untrusted logs/webhooks."""
+        """Normalize Unicode NFKC, strip zero-width chars, and neutralize prompt-injection directives."""
+        normalized = ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFKC", text))
         findings: list[str] = []
-        sanitized = text
+        sanitized = normalized
         for label, pattern in INJECTION_PATTERNS:
             if pattern.search(sanitized):
                 findings.append(label)
@@ -68,44 +122,49 @@ class SecurityGate:
         tier: int,
     ) -> tuple[bool, bool, list[str]]:
         """
-        Evaluate hard symbolic physical safety invariants over predicted post-do() digital twin state.
-        Returns: (safety_approved, requires_commander_approval, violations)
+        Fail-closed symbolic physical safety invariants over predicted post-do() digital twin state.
+        Any NaN/Inf or out-of-envelope value immediately fails closed.
         """
         s = SETTINGS.safety
         violations: list[str] = []
 
-        post_temp = predicted_post_metrics.get("gpu_junc_temp_04b", 52.0)
-        if post_temp > s.max_gpu_junction_temp_c:
+        # Fail-closed finite number verification across all interventions and predictions
+        for k, v in list(interventions.items()) + list(predicted_post_metrics.items()) + list(predicted_ci95_upper.items()):
+            if not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                violations.append(f"Non-finite numeric state detected on '{k}' — failing closed.")
+                return False, tier >= 3, violations
+
+        post_temp = float(predicted_post_metrics.get("gpu_junc_temp_04b", 52.0))
+        if not (post_temp <= s.max_gpu_junction_temp_c):
             violations.append(
                 f"Thermal Ceiling Violation: predicted gpu_junc_temp_04b={post_temp:.1f}°C exceeds {s.max_gpu_junction_temp_c:.1f}°C limit."
             )
 
-        # Explicitly block forcing GPU clock un-throttling while hardware remains superheated
         if "gpu_clock_throttle" in interventions and interventions["gpu_clock_throttle"] < 5.0 and post_temp > 78.0:
             violations.append(
                 f"DVFS Override Hazard: forcing gpu_clock_throttle={interventions['gpu_clock_throttle']}% while die temperature is {post_temp:.1f}°C risks silicon degradation."
             )
 
-        post_flow = predicted_post_metrics.get("cdu_coolant_flow", 34.0)
-        post_sat = predicted_post_metrics.get("worker_pool_sat", 54.0)
-        if post_flow < s.min_cdu_coolant_flow_lpm and post_sat > 10.0:
+        post_flow = float(predicted_post_metrics.get("cdu_coolant_flow", 34.0))
+        post_sat = float(predicted_post_metrics.get("worker_pool_sat", 54.0))
+        if post_sat > 10.0 and not (post_flow >= s.min_cdu_coolant_flow_lpm):
             violations.append(
                 f"Coolant Minimum Flow Violation: predicted cdu_coolant_flow={post_flow:.1f} L/min < {s.min_cdu_coolant_flow_lpm:.1f} L/min under active load."
             )
 
-        post_pdu = interventions.get("grid_pdu_phase_b", predicted_post_metrics.get("grid_pdu_phase_b", 230.0))
+        post_pdu = float(interventions.get("grid_pdu_phase_b", predicted_post_metrics.get("grid_pdu_phase_b", 230.0)))
         if not (s.min_pdu_voltage_v <= post_pdu <= s.max_pdu_voltage_v):
             violations.append(
                 f"Electrical Phase Bounds Violation: grid_pdu_phase_b={post_pdu:.1f}V outside [{s.min_pdu_voltage_v:.1f}V, {s.max_pdu_voltage_v:.1f}V]."
             )
 
-        ci_sat = predicted_ci95_upper.get("worker_pool_sat", post_sat)
-        if ci_sat > s.max_worker_pool_saturation_pct:
+        ci_sat = float(predicted_ci95_upper.get("worker_pool_sat", post_sat))
+        if not (ci_sat <= s.max_worker_pool_saturation_pct):
             violations.append(
                 f"Cluster Quorum Violation: 95% upper-bound worker_pool_sat={ci_sat:.1f}% exceeds safe serving ceiling ({s.max_worker_pool_saturation_pct:.1f}%)."
             )
 
-        requires_commander = tier >= 3
+        requires_commander = tier >= 3 or ("grid_pdu_phase_b" in interventions)
         return (len(violations) == 0), requires_commander, violations
 
 

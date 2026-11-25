@@ -239,15 +239,24 @@ export const CausalGraphView: React.FC<Props> = ({
             return (
               <g
                 key={node.id}
-                transform={`translate(${pos.x - 82}, ${pos.y - 24})`}
+                transform={`translate(${pos.x - 89}, ${pos.y - 24})`}
+                role="button"
+                tabIndex={0}
+                aria-label={`${node.label}: ${attr.observed_value} ${node.unit}, causal score ${(attr.composite_causal_score * 100).toFixed(0)}%`}
                 onClick={() => onSelectNode(node.id)}
-                className="cursor-pointer"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectNode(node.id);
+                  }
+                }}
+                className="cursor-pointer focus:outline-none"
               >
                 {isSelected && (
                   <rect
                     x={-3}
                     y={-3}
-                    width={170}
+                    width={184}
                     height={54}
                     rx={8}
                     fill="none"
@@ -258,7 +267,7 @@ export const CausalGraphView: React.FC<Props> = ({
                 <rect
                   x={0}
                   y={0}
-                  width={164}
+                  width={178}
                   height={48}
                   rx={6}
                   fill={boxFill}
@@ -269,10 +278,10 @@ export const CausalGraphView: React.FC<Props> = ({
                   x={8}
                   y={15}
                   fill="#e2e8f0"
-                  fontSize="10.2"
+                  fontSize="9.8"
                   fontWeight="600"
                 >
-                  {node.label.length > 23 ? `${node.label.slice(0, 22)}…` : node.label}
+                  {node.label.length > 26 ? `${node.label.slice(0, 25)}…` : node.label}
                 </text>
                 <text
                   x={8}
@@ -284,7 +293,7 @@ export const CausalGraphView: React.FC<Props> = ({
                   {attr.observed_value} {node.unit}
                 </text>
                 <text
-                  x={156}
+                  x={170}
                   y={31}
                   textAnchor="end"
                   fill={isRoot ? '#fda4af' : '#38bdf8'}
@@ -319,7 +328,7 @@ export const CausalGraphView: React.FC<Props> = ({
                 )}
 
                 {node.visual_anchor && (
-                  <circle cx={154} cy={12} r={3.5} fill="#22d3ee" />
+                  <circle cx={168} cy={12} r={3.5} fill="#22d3ee" />
                 )}
               </g>
             );
@@ -408,10 +417,14 @@ export const CausalGraphView: React.FC<Props> = ({
       </div>
 
       {incident.security_alerts.length > 0 && (
-        <div className="px-4 py-2 bg-rose-950/40 border-t border-rose-800/60 flex items-center gap-2 text-xs text-rose-200">
-          <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-          <span className="font-semibold">Zero-Trust Firewall Alert:</span>
-          <span className="font-mono text-[11px] truncate">{incident.security_alerts[0]}</span>
+        <div className="px-4 py-2 bg-rose-950/40 border-t border-rose-800/60 space-y-1 text-xs text-rose-200">
+          {incident.security_alerts.map((alertMsg, idx) => (
+            <div key={idx} className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="font-semibold">Zero-Trust Firewall Alert:</span>
+              <span className="font-mono text-[11px] break-all">{alertMsg}</span>
+            </div>
+          ))}
         </div>
       )}
     </div>

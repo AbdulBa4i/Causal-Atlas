@@ -114,11 +114,11 @@ export function App() {
 
   useEffect(() => {
     void refreshCore();
-  }, []);
+  }, [role]);
 
   // Connect Real-Time SSE Event Stream
   useEffect(() => {
-    const es = new EventSource(ParallaxAPI.streamUrl());
+    const es = new EventSource(`${ParallaxAPI.streamUrl()}?role=${encodeURIComponent(role)}`);
     es.onmessage = (msg) => {
       try {
         const parsed = JSON.parse(msg.data) as ParallaxStreamEvent;
@@ -128,7 +128,7 @@ export function App() {
       }
     };
     return () => es.close();
-  }, []);
+  }, [role]);
 
   const handleTriggerScenario = async (scenarioKey: string) => {
     setTriggerBusy(scenarioKey);
@@ -151,9 +151,17 @@ export function App() {
   };
 
   const handleOpenAudit = async () => {
-    setAuditOpen((v) => !v);
-    const res = await ParallaxAPI.getAuditLedger(role);
-    setAuditData(res);
+    if (auditOpen) {
+      setAuditOpen(false);
+      return;
+    }
+    try {
+      const res = await ParallaxAPI.getAuditLedger(role);
+      setAuditData(res);
+      setAuditOpen(true);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleRunBenchmark = async () => {
@@ -268,7 +276,7 @@ export function App() {
                   }`}
                 >
                   <span>{loading ? 'Executing Waves...' : btn.short}</span>
-                  <span className="text-[9.5px] font-mono px-1.5 py-0.2 rounded bg-slate-950/90 text-cyan-300 border border-slate-700">
+                  <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-slate-950/90 text-cyan-300 border border-slate-700">
                     {btn.badge}
                   </span>
                 </button>
@@ -283,9 +291,13 @@ export function App() {
                 aria-label="Incident History"
                 value={incident?.incident_id || ''}
                 onChange={async (e) => {
-                  const det = await ParallaxAPI.getIncident(e.target.value, role);
-                  setIncident(det);
-                  setSelectedNodeId(det.root_cause_node);
+                  try {
+                    const det = await ParallaxAPI.getIncident(e.target.value, role);
+                    setIncident(det);
+                    setSelectedNodeId(det.root_cause_node);
+                  } catch (err) {
+                    setErrorBanner(err instanceof Error ? err.message : String(err));
+                  }
                 }}
                 className="bg-[#101624] border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-slate-200"
               >

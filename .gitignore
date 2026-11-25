@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+backend/.pytest_tmp/
+backend/data/.webhook_hmac_key
 backend/data/*.db
 backend/data/*.db-wal
 backend/data/*.db-shm

@@ -1,10 +1,12 @@
-"""Immutable SHA-256 cryptographic hash-chained Provenance & Audit Ledger."""
+"""Immutable SHA-256 cryptographic hash-chained Provenance & Audit Ledger with Incremental Verification."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from parallax.db.database import DatabaseManager, DB
@@ -12,8 +14,8 @@ from parallax.db.database import DatabaseManager, DB
 GENESIS_HASH = "0" * 64
 
 
-def _canonical_json(data: dict[str, Any]) -> str:
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+def _canonical_json(data: Any) -> str:
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
 def _compute_entry_hash(
@@ -25,15 +27,28 @@ def _compute_entry_hash(
     payload_canonical: str,
     prev_hash: str,
 ) -> str:
-    material = f"{seq}|{timestamp}|{event_type}|{actor}|{incident_id or ''}|{payload_canonical}|{prev_hash}"
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+    # Structured JSON array preimage prevents field-delimiter injection collisions
+    preimage = _canonical_json([
+        seq,
+        timestamp,
+        event_type,
+        actor,
+        incident_id or "",
+        payload_canonical,
+        prev_hash,
+    ])
+    return hashlib.sha256(preimage.encode("utf-8")).hexdigest()
 
 
 class AuditLedger:
-    """Append-only cryptographic provenance log with full-chain integrity verification."""
+    """Append-only cryptographic provenance log with full and incremental chain verification."""
 
     def __init__(self, db: DatabaseManager | None = None) -> None:
         self.db = db or DB
+        self._cache_lock = threading.Lock()
+        self._verified_db_path: Path | None = None
+        self._verified_seq: int = 0
+        self._verified_head_hash: str = GENESIS_HASH
 
     def append(
         self,
@@ -105,24 +120,44 @@ class AuditLedger:
             for r in rows
         ]
 
-    def verify_chain(self) -> dict[str, Any]:
-        with self.db.read_conn() as conn:
-            rows = conn.execute("SELECT * FROM audit_ledger ORDER BY seq ASC").fetchall()
+    def verify_chain(self, incremental: bool = False) -> dict[str, Any]:
+        with self._cache_lock:
+            start_seq = 0
+            expected_prev = GENESIS_HASH
+            if incremental and self._verified_db_path == self.db.db_path and self._verified_seq > 0:
+                start_seq = self._verified_seq
+                expected_prev = self._verified_head_hash
 
-        expected_prev = GENESIS_HASH
-        for idx, r in enumerate(rows, start=1):
+        with self.db.read_conn() as conn:
+            if start_seq > 0:
+                # Confirm anchor block has not been deleted or altered
+                anchor = conn.execute(
+                    "SELECT entry_hash FROM audit_ledger WHERE seq = ?",
+                    (start_seq,),
+                ).fetchone()
+                if anchor is None or str(anchor["entry_hash"]) != expected_prev:
+                    start_seq = 0
+                    expected_prev = GENESIS_HASH
+            rows = conn.execute(
+                "SELECT * FROM audit_ledger WHERE seq > ? ORDER BY seq ASC",
+                (start_seq,),
+            ).fetchall()
+
+        curr_seq = start_seq
+        for r in rows:
+            curr_seq += 1
             seq = int(r["seq"])
-            if seq != idx:
+            if seq != curr_seq:
                 return {
                     "valid": False,
-                    "checked_entries": idx - 1,
+                    "checked_entries": curr_seq - 1,
                     "broken_at_seq": seq,
-                    "reason": f"Sequence gap detected: expected {idx}, got {seq}",
+                    "reason": f"Sequence gap detected: expected {curr_seq}, got {seq}",
                 }
             if r["prev_hash"] != expected_prev:
                 return {
                     "valid": False,
-                    "checked_entries": idx - 1,
+                    "checked_entries": curr_seq - 1,
                     "broken_at_seq": seq,
                     "reason": "prev_hash mismatch",
                 }
@@ -138,15 +173,20 @@ class AuditLedger:
             if recomputed != r["entry_hash"]:
                 return {
                     "valid": False,
-                    "checked_entries": idx - 1,
+                    "checked_entries": curr_seq - 1,
                     "broken_at_seq": seq,
                     "reason": "SHA-256 entry_hash tamper detected",
                 }
-            expected_prev = r["entry_hash"]
+            expected_prev = str(r["entry_hash"])
+
+        with self._cache_lock:
+            self._verified_db_path = self.db.db_path
+            self._verified_seq = curr_seq
+            self._verified_head_hash = expected_prev
 
         return {
             "valid": True,
-            "checked_entries": len(rows),
+            "checked_entries": curr_seq,
             "head_hash": expected_prev,
             "broken_at_seq": None,
             "reason": "All SHA-256 hash links cryptographically verified.",

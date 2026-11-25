@@ -1,4 +1,4 @@
-"""FastAPI REST, Real-Time SSE Streaming, Static Multimodal Assets, RBAC & Rate-Limiting Application."""
+"""FastAPI REST, Real-Time SSE Streaming, Static Multimodal Assets, Least-Privilege RBAC & Rate-Limiting Application."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from parallax.config import ASSETS_DIR, SETTINGS
 from parallax.core.knowledge_store import KNOWLEDGE_STORE
 from parallax.core.security_gate import SECURITY_GATE
 from parallax.core.topology import get_cluster_topology
+from parallax.core.vision_engine import VISION_ENGINE
 from parallax.db.database import DB
 from parallax.db.ledger import LEDGER
 from parallax.evaluation.benchmark import run_comparative_benchmark
@@ -25,6 +26,7 @@ from parallax.execution.workflow_runner import WORKFLOW_RUNNER
 from parallax.models.schemas import (
     ApprovePlanRequest,
     CounterfactualSimRequest,
+    CustomIngestRequest,
     ExecutePlanRequest,
     RoleType,
     TriggerIncidentRequest,
@@ -36,6 +38,7 @@ from parallax.streaming.event_bus import EVENT_BUS
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     DB.initialize()
     KNOWLEDGE_STORE.ensure_seeded()
+    VISION_ENGINE._ensure_nominal_reference_assets()
     existing = INCIDENT_SERVICE.list_incidents(limit=1)
     if not existing:
         LEDGER.append(
@@ -43,7 +46,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             actor="parallax_kernel",
             payload={"version": SETTINGS.version, "cluster_id": SETTINGS.cluster_id},
         )
-        # Seed initial Scenario 1 investigation so dashboard starts populated with authentic run
         await INCIDENT_SERVICE.trigger_incident(
             TriggerIncidentRequest(scenario_key="scenario_1_thermal_cascade"),
             actor_role="operator",
@@ -60,25 +62,32 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=list(SETTINGS.allowed_origins),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Parallax-Role", "X-Parallax-Token"],
 )
 
 if ASSETS_DIR.exists():
     app.mount("/assets/inspections", StaticFiles(directory=str(ASSETS_DIR)), name="inspections")
 
 
+def _route_bucket_key(request: Request) -> str:
+    client_ip = request.client.host if request.client else "local"
+    route_obj = request.scope.get("route")
+    route_path = getattr(route_obj, "path", "unmatched")
+    return f"{client_ip}:{request.method}:{route_path}"
+
+
 def require_role(minimum_role: RoleType):
     def _dep(
         request: Request,
-        x_parallax_role: str = Header(default="operator"),
+        x_parallax_role: str = Header(default="viewer"),
+        x_parallax_token: str = Header(default=""),
     ) -> RoleType:
-        client_ip = request.client.host if request.client else "local"
-        if not SECURITY_GATE.check_rate_limit(f"{client_ip}:{request.url.path}"):
+        if not SECURITY_GATE.check_rate_limit(_route_bucket_key(request)):
             raise HTTPException(status_code=429, detail="Rate limit exceeded. Retry shortly.")
-        ok, msg = SECURITY_GATE.check_rbac(x_parallax_role, minimum_role)
+        ok, msg = SECURITY_GATE.check_rbac(x_parallax_role, minimum_role, provided_token=x_parallax_token)
         if not ok:
             raise HTTPException(status_code=403, detail=msg)
         return x_parallax_role  # type: ignore[return-value]
@@ -88,8 +97,10 @@ def require_role(minimum_role: RoleType):
 
 @app.get("/api/v1/health")
 async def get_health(_: RoleType = Depends(require_role("viewer"))) -> dict[str, Any]:
-    ollama_status = await LLM_ROUTER.probe_ollama()
-    chain_status = LEDGER.verify_chain()
+    ollama_status, chain_status = await asyncio.gather(
+        LLM_ROUTER.probe_ollama(),
+        asyncio.to_thread(LEDGER.verify_chain, True),
+    )
     return {
         "status": "healthy" if chain_status["valid"] else "degraded_audit_tamper",
         "app": SETTINGS.app_name,
@@ -117,7 +128,7 @@ async def list_incidents(
     limit: int = Query(default=25, ge=1, le=100),
     _: RoleType = Depends(require_role("viewer")),
 ) -> list[dict[str, Any]]:
-    return INCIDENT_SERVICE.list_incidents(limit=limit)
+    return await asyncio.to_thread(INCIDENT_SERVICE.list_incidents, limit)
 
 
 @app.get("/api/v1/incidents/{incident_id}")
@@ -125,7 +136,7 @@ async def get_incident(
     incident_id: str,
     _: RoleType = Depends(require_role("viewer")),
 ) -> Any:
-    detail = INCIDENT_SERVICE.get_incident(incident_id)
+    detail = await asyncio.to_thread(INCIDENT_SERVICE.get_incident, incident_id)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found.")
     return detail
@@ -138,6 +149,17 @@ async def trigger_incident(
 ) -> Any:
     try:
         return await INCIDENT_SERVICE.trigger_incident(req, actor_role=role, use_live_llm=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/incidents/ingest")
+async def ingest_custom_incident(
+    req: CustomIngestRequest,
+    role: RoleType = Depends(require_role("operator")),
+) -> Any:
+    try:
+        return await INCIDENT_SERVICE.ingest_custom_incident(req, actor_role=role, use_live_llm=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -155,7 +177,8 @@ async def simulate_counterfactual(
             req.interventions,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        status = 404 if "not found" in str(exc).lower() else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @app.post("/api/v1/incidents/{incident_id}/approve")
@@ -164,15 +187,19 @@ async def approve_tier3_plan(
     req: ApprovePlanRequest,
     role: RoleType = Depends(require_role("commander")),
 ) -> dict[str, str]:
-    detail = INCIDENT_SERVICE.get_incident(incident_id)
+    detail = await asyncio.to_thread(INCIDENT_SERVICE.get_incident, incident_id)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found.")
-    return WORKFLOW_RUNNER.issue_commander_approval(
-        incident_id=incident_id,
-        plan_id=req.plan_id,
-        approved_by=role,
-        justification=req.justification,
-    )
+    try:
+        return await asyncio.to_thread(
+            WORKFLOW_RUNNER.issue_commander_approval,
+            detail,
+            req.plan_id,
+            role,
+            req.justification,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/v1/incidents/{incident_id}/execute")
@@ -190,7 +217,8 @@ async def execute_plan(
             approval_token=req.approval_token,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        status = 404 if "not found" in str(exc).lower() else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/knowledge/search")
@@ -208,23 +236,26 @@ async def get_security_audit(
     incident_id: str | None = Query(default=None),
     _: RoleType = Depends(require_role("viewer")),
 ) -> dict[str, Any]:
-    return {
-        "verification": LEDGER.verify_chain(),
-        "entries": LEDGER.list_entries(limit=limit, incident_id=incident_id),
-    }
+    ver, entries = await asyncio.gather(
+        asyncio.to_thread(LEDGER.verify_chain, False),
+        asyncio.to_thread(LEDGER.list_entries, limit, incident_id),
+    )
+    return {"verification": ver, "entries": entries}
 
 
 @app.post("/api/v1/benchmarks/run")
 async def run_benchmarks(_: RoleType = Depends(require_role("operator"))) -> dict[str, Any]:
     result = await asyncio.to_thread(run_comparative_benchmark)
-    LEDGER.append(
-        event_type="evaluation.benchmark_executed",
-        actor="benchmark_harness",
-        payload={
+    await asyncio.to_thread(
+        LEDGER.append,
+        "evaluation.benchmark_executed",
+        "benchmark_harness",
+        {
             "cases": result["total_cases"],
             "parallax_top1_pct": result["methods"][-1]["top1_accuracy_pct"],
             "wall_ms": result["total_benchmark_wall_ms"],
         },
+        None,
     )
     return result
 
@@ -235,9 +266,20 @@ async def get_recent_events(_: RoleType = Depends(require_role("viewer"))) -> An
 
 
 @app.get("/api/v1/events/stream")
-async def stream_events() -> StreamingResponse:
+async def stream_events(
+    request: Request,
+    role: str = Query(default="viewer"),
+    _: RoleType = Depends(require_role("viewer")),
+) -> StreamingResponse:
+    if role not in ("viewer", "operator", "commander"):
+        raise HTTPException(status_code=403, detail="Invalid stream role.")
+    if EVENT_BUS.subscriber_count >= SETTINGS.max_sse_subscribers:
+        raise HTTPException(status_code=503, detail="Maximum SSE subscriber capacity reached.")
+
     async def _gen() -> AsyncIterator[str]:
         async for evt in EVENT_BUS.subscribe(replay_last=15):
+            if await request.is_disconnected():
+                break
             data = json.dumps(evt.model_dump())
             yield f"data: {data}\n\n"
 

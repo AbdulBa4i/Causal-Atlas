@@ -82,11 +82,13 @@ export interface NodeAttribution {
   granger_lead_score: number;
   composite_causal_score: number;
   is_symptom_trap: boolean;
+  sensor_frozen?: boolean;
 }
 
 export interface CausalAnalysisResult {
   target_sla_node: string;
   top_root_cause_node: string;
+  co_root_nodes?: string[];
   attributions: NodeAttribution[];
   causal_path: string[];
   structural_r2_mean: number;

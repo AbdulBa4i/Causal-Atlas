@@ -1,10 +1,11 @@
-"""Hybrid BM25 (SQLite FTS5) + Dense SVD Vector Knowledge Store with Reciprocal Rank Fusion (RRF)."""
+"""Thread-Safe Hybrid BM25 (SQLite FTS5) + Dense SVD Vector Knowledge Store with Sanitized RRF."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+import threading
 from typing import Any
 
 import numpy as np
@@ -12,6 +13,7 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
 
+from parallax.core.security_gate import SECURITY_GATE
 from parallax.db.database import DatabaseManager, DB
 from parallax.models.schemas import KnowledgeHit
 
@@ -27,7 +29,7 @@ SEED_DOCUMENTS: list[dict[str, Any]] = [
             "driving Blade-04B GPU junction temperature above 84C within 90 seconds. Hardware DVFS clock throttling stalls NCCL ring all-reduce barriers "
             "and manifests upstream as Inference Worker Pool saturation and HTTP 503 Gateway timeouts. DO NOT restart API gateway pods or increase GPU power limits. "
             "Approved Remediation (Tier-1 Safe): 1) Actuate manifold auxiliary bypass valve to restore aperture >= 90% and CDU flow >= 33 L/min; "
-            "2) Temporarily cordon/rebalance 35% of tensor-parallel shards off Blade-04B until junction temperature drops below 60C."
+            "2) Temporarily cordon/rebalance 25% of tensor-parallel shards off Blade-04B until junction temperature drops below 60C."
         ),
     },
     {
@@ -91,48 +93,50 @@ SEED_DOCUMENTS: list[dict[str, Any]] = [
 
 
 class HybridKnowledgeStore:
-    """Combines SQLite FTS5 BM25 lexical retrieval with SVD dense vector cosine similarity via RRF."""
+    """Thread-safe FTS5 BM25 + SVD dense vector cosine store with quoted FTS escaping & zero-match filtering."""
 
     def __init__(self, db: DatabaseManager | None = None) -> None:
         self.db = db or DB
+        self._index_lock = threading.Lock()
         self._vectorizer: TfidfVectorizer | None = None
         self._svd: TruncatedSVD | None = None
         self._doc_ids: list[str] = []
         self._doc_vectors: np.ndarray | None = None
-        self._seeded = False
+        self._seeded_path = None
 
     def ensure_seeded(self) -> None:
-        if self._seeded and self._doc_vectors is not None:
-            return
+        with self._index_lock:
+            if self._seeded_path == self.db.db_path and self._doc_vectors is not None:
+                return
 
-        with self.db.write_tx() as conn:
-            existing = conn.execute("SELECT COUNT(*) AS c FROM knowledge_documents").fetchone()["c"]
-            if int(existing) == 0:
-                for doc in SEED_DOCUMENTS:
-                    digest = hashlib.sha256(doc["content"].encode("utf-8")).hexdigest()
-                    conn.execute(
-                        """
-                        INSERT INTO knowledge_documents (doc_id, doc_type, title, target_nodes_json, content, sha256_hash)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            doc["doc_id"],
-                            doc["doc_type"],
-                            doc["title"],
-                            json.dumps(doc["target_nodes"]),
-                            doc["content"],
-                            digest,
-                        ),
-                    )
-                    conn.execute(
-                        "INSERT INTO knowledge_fts (doc_id, title, content) VALUES (?, ?, ?)",
-                        (doc["doc_id"], doc["title"], doc["content"]),
-                    )
+            with self.db.write_tx() as conn:
+                existing = conn.execute("SELECT COUNT(*) AS c FROM knowledge_documents").fetchone()["c"]
+                if int(existing) == 0:
+                    for doc in SEED_DOCUMENTS:
+                        digest = hashlib.sha256(doc["content"].encode("utf-8")).hexdigest()
+                        conn.execute(
+                            """
+                            INSERT INTO knowledge_documents (doc_id, doc_type, title, target_nodes_json, content, sha256_hash)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                doc["doc_id"],
+                                doc["doc_type"],
+                                doc["title"],
+                                json.dumps(doc["target_nodes"]),
+                                doc["content"],
+                                digest,
+                            ),
+                        )
+                        conn.execute(
+                            "INSERT INTO knowledge_fts (doc_id, title, content) VALUES (?, ?, ?)",
+                            (doc["doc_id"], doc["title"], doc["content"]),
+                        )
 
-        self._rebuild_vector_index()
-        self._seeded = True
+            self._rebuild_vector_index_unlocked()
+            self._seeded_path = self.db.db_path
 
-    def _rebuild_vector_index(self) -> None:
+    def _rebuild_vector_index_unlocked(self) -> None:
         with self.db.read_conn() as conn:
             rows = conn.execute("SELECT doc_id, title, content FROM knowledge_documents ORDER BY doc_id").fetchall()
 
@@ -158,7 +162,8 @@ class HybridKnowledgeStore:
         if not clean_tokens:
             return []
 
-        fts_query = " OR ".join(clean_tokens[:16])
+        # Quote every token as an exact FTS5 literal so reserved keywords (AND, OR, NOT, NEAR) never trigger syntax errors
+        fts_query = " OR ".join(f'"{tok}"' for tok in clean_tokens[:16])
         bm25_ranks: dict[str, int] = {}
 
         with self.db.read_conn() as conn:
@@ -180,21 +185,25 @@ class HybridKnowledgeStore:
                 for r in conn.execute("SELECT * FROM knowledge_documents").fetchall()
             }
 
-        # Dense semantic cosine similarity
         vec_sims: dict[str, float] = {}
         vec_ranks: dict[str, int] = {}
-        if self._vectorizer is not None and self._doc_vectors is not None:
-            q_tfidf = self._vectorizer.transform([query])
-            q_dense = self._svd.transform(q_tfidf) if self._svd is not None else q_tfidf.toarray()
-            q_norm = normalize(q_dense, norm="l2")
-            sims = (self._doc_vectors @ q_norm.T).ravel()
-            ranked_indices = np.argsort(-sims)
-            for rank_idx, doc_idx in enumerate(ranked_indices, start=1):
-                did = self._doc_ids[int(doc_idx)]
-                vec_sims[did] = float(max(0.0, sims[int(doc_idx)]))
-                vec_ranks[did] = rank_idx
+        with self._index_lock:
+            if self._vectorizer is not None and self._doc_vectors is not None:
+                q_tfidf = self._vectorizer.transform([query])
+                if q_tfidf.nnz > 0:
+                    q_dense = self._svd.transform(q_tfidf) if self._svd is not None else q_tfidf.toarray()
+                    q_norm = normalize(q_dense, norm="l2")
+                    sims = (self._doc_vectors @ q_norm.T).ravel()
+                    ranked_indices = np.argsort(-sims)
+                    rank_counter = 1
+                    for doc_idx in ranked_indices:
+                        sim_val = float(sims[int(doc_idx)])
+                        if sim_val > 1e-4:
+                            did = self._doc_ids[int(doc_idx)]
+                            vec_sims[did] = sim_val
+                            vec_ranks[did] = rank_counter
+                            rank_counter += 1
 
-        # Reciprocal Rank Fusion (k = 20)
         k_rrf = 20.0
         scored: list[tuple[float, str]] = []
         for did in all_docs:
@@ -203,22 +212,25 @@ class HybridKnowledgeStore:
                 score += 1.0 / (k_rrf + bm25_ranks[did])
             if did in vec_ranks:
                 score += 1.0 / (k_rrf + vec_ranks[did])
-            scored.append((score, did))
+            if score > 0.0:
+                scored.append((score, did))
 
         scored.sort(key=lambda x: x[0], reverse=True)
         hits: list[KnowledgeHit] = []
         for rrf_score, did in scored[:top_k]:
             row = all_docs[did]
+            clean_title, _ = SECURITY_GATE.scan_and_sanitize_text(str(row["title"]))
+            clean_content, _ = SECURITY_GATE.scan_and_sanitize_text(str(row["content"]))
             hits.append(
                 KnowledgeHit(
                     doc_id=did,
                     doc_type=row["doc_type"],
-                    title=row["title"],
+                    title=clean_title,
                     rrf_score=round(rrf_score, 4),
                     bm25_rank=bm25_ranks.get(did),
                     vector_similarity=round(vec_sims.get(did, 0.0), 4),
                     matched_nodes=json.loads(row["target_nodes_json"]),
-                    excerpt=row["content"][:380] + ("..." if len(row["content"]) > 380 else ""),
+                    excerpt=clean_content[:380] + ("..." if len(clean_content) > 380 else ""),
                     sha256_hash=row["sha256_hash"],
                 )
             )

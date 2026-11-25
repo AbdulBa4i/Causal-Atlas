@@ -22,14 +22,23 @@ export const AgentCouncilMatrix: React.FC<Props> = ({ incident, role, onSelectNo
   const [ragQuery, setRagQuery] = useState('');
   const [customHits, setCustomHits] = useState<KnowledgeHit[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    setCustomHits(null);
+    setSearchError(null);
+  }, [incident.incident_id]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (ragQuery.trim().length < 2) return;
     setSearching(true);
+    setSearchError(null);
     try {
       const res = await ParallaxAPI.searchKnowledge(ragQuery.trim(), role);
       setCustomHits(res);
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : String(err));
     } finally {
       setSearching(false);
     }
@@ -278,7 +287,18 @@ export const AgentCouncilMatrix: React.FC<Props> = ({ incident, role, onSelectNo
                 </button>
               </form>
 
+              {searchError && (
+                <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-800 rounded px-2.5 py-1.5">
+                  Search error: {searchError}
+                </div>
+              )}
+
               <div className="space-y-2">
+                {displayedHits.length === 0 && (
+                  <div className="text-xs text-slate-400 py-2">
+                    No matching SOP or postmortem documents found for query.
+                  </div>
+                )}
                 {displayedHits.map((hit) => (
                   <div key={hit.doc_id} className="bg-[#090D15] border border-slate-800 rounded p-2.5 space-y-1">
                     <div className="flex items-center justify-between gap-2">

@@ -1,4 +1,4 @@
-"""Hybrid Local GPU LLM Router (Ollama llama3.2:3b) with Circuit Breaker & Deterministic Fallback."""
+"""Hybrid Local GPU LLM Router (Ollama llama3.2:3b) with Strict Key Whitelisting, Output Sanitization & Circuit Breaker."""
 
 from __future__ import annotations
 
@@ -9,13 +9,14 @@ from typing import Any
 import httpx
 
 from parallax.config import SETTINGS
+from parallax.core.security_gate import SECURITY_GATE
 
 
 class HybridLLMRouter:
     """
     Routes agent synthesis requests to the local GPU Ollama server (llama3.2:3b)
-    with bounded timeouts, JSON validation, circuit-breaker trip protection,
-    and seamless deterministic symbolic fallback.
+    with non-embedding model validation, key-whitelisted JSON parsing, output sanitization,
+    circuit-breaker trip protection, and deterministic symbolic fallback.
     """
 
     def __init__(self) -> None:
@@ -38,13 +39,20 @@ class HybridLLMRouter:
             async with httpx.AsyncClient(timeout=1.5) as client:
                 resp = await client.get(f"{self.base_url}/api/tags")
                 resp.raise_for_status()
-                models = [m.get("name", "") for m in resp.json().get("models", [])]
-                ok = any(self.model.split(":")[0] in m for m in models) or len(models) > 0
-                if models and self.model not in models:
-                    self.model = models[0]
+                raw_models = [str(m.get("name", "")) for m in resp.json().get("models", [])]
+                chat_models = [m for m in raw_models if m and "embed" not in m.lower()]
+                ok = len(chat_models) > 0
+                if chat_models and self.model not in chat_models:
+                    preferred = [m for m in chat_models if self.model.split(":")[0] in m]
+                    self.model = preferred[0] if preferred else chat_models[0]
                 self._last_probe_ok = ok
                 self._last_probe_ts = now
-                return {"reachable": ok, "model": self.model, "available_models": models, "circuit_open": False}
+                return {
+                    "reachable": ok,
+                    "model": self.model,
+                    "available_models": chat_models,
+                    "circuit_open": now < self._circuit_open_until,
+                }
         except Exception as exc:
             self._last_probe_ok = False
             self._last_probe_ts = now
@@ -57,16 +65,17 @@ class HybridLLMRouter:
         fallback_builder: dict[str, Any],
         use_live_llm: bool = True,
     ) -> tuple[dict[str, Any], str, str, float]:
-        """
-        Attempt local GPU LLM structured synthesis; guarantee valid dictionary return via fallback_builder.
-        Returns: (result_dict, inference_mode, model_used, latency_ms)
-        """
         t0 = time.perf_counter()
         now = time.monotonic()
 
         if (not SETTINGS.enable_live_llm) or (not use_live_llm) or (now < self._circuit_open_until):
             elapsed = (time.perf_counter() - t0) * 1000.0
             return fallback_builder, "deterministic_symbolic", "symbolic-engine-v1", round(elapsed, 2)
+
+        probe = await self.probe_ollama()
+        if not probe.get("reachable"):
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            return fallback_builder, "deterministic_symbolic", "symbolic-fallback-v1", round(elapsed, 2)
 
         try:
             async with httpx.AsyncClient(timeout=SETTINGS.llm_timeout_seconds) as client:
@@ -77,7 +86,7 @@ class HybridLLMRouter:
                         "stream": False,
                         "format": "json",
                         "keep_alive": "10m",
-                        "options": {"temperature": 0.1, "num_predict": 220},
+                        "options": {"temperature": 0.1, "num_predict": 180, "num_ctx": 1024},
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_payload},
@@ -88,10 +97,16 @@ class HybridLLMRouter:
                 content = resp.json().get("message", {}).get("content", "{}")
                 parsed = json.loads(content)
                 if not isinstance(parsed, dict) or not parsed:
-                    raise ValueError("Empty JSON object from LLM")
+                    raise ValueError("Invalid JSON dict from LLM")
 
-                # Merge parsed keys onto fallback_builder so required schema keys are guaranteed
-                merged = {**fallback_builder, **parsed}
+                # Strictly whitelist allowed keys, enforce string bounds, and sanitize
+                merged = dict(fallback_builder)
+                for key in fallback_builder:
+                    val = parsed.get(key)
+                    if isinstance(val, str) and len(val.strip()) >= 12:
+                        clean_val, _ = SECURITY_GATE.scan_and_sanitize_text(val.strip()[:550])
+                        merged[key] = clean_val
+
                 self._consecutive_failures = 0
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 return merged, "ollama_gpu", self.model, round(elapsed, 2)
