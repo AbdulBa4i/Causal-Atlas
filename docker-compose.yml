@@ -1,0 +1,30 @@
+services:
+  parallax-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "8765:8765"
+    environment:
+      - PARALLAX_OLLAMA_URL=http://host.docker.internal:11434
+      - PARALLAX_OLLAMA_MODEL=llama3.2:3b
+      - PARALLAX_DB_PATH=/app/data/parallax.db
+    volumes:
+      - parallax_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  parallax-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - parallax-backend
+
+volumes:
+  parallax_data:

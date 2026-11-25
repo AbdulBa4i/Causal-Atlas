@@ -1,0 +1,14 @@
+# Python & uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+
+# Node & Frontend
+node_modules/
+frontend/dist/
+.env
+.env.local

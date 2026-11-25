@@ -1,0 +1,33 @@
+[project]
+name = "parallax-backend"
+version = "1.0.0"
+description = "PARALLAX — Neuro-Symbolic Multimodal Causal Digital Twin & Counterfactual Resilience Engine"
+authors = [
+    { name = "Antigravity Autonomous Architect", email = "architect@parallax.local" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "httpx>=0.28.1",
+    "mcp>=2.3.0",
+    "networkx>=3.7",
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_mode = "auto"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
