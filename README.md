@@ -1,10 +1,10 @@
-# PARALLAX v2.0
+# Causal Atlas
 
-> **Neuro-Symbolic Multimodal Causal Digital Twin & Counterfactual Resilience Engine**
+Abdul Bari Siddiqia’s local adaptation of [Parallax](https://github.com/ZephyrusZorro/parallax).
 
-PARALLAX v2.0 is an autonomous cyber-physical diagnostics, observational causal structure discovery, and counterfactual self-healing platform engineered with an **Architectural Obsidian & Warm Titanium** luxury telemetry workstation.
+Use the dashboard to explore simulated incidents and compare recovery plans. Search the sidebar by incident ID, title, status or root cause. Clear the search to return to the six most recent incidents.
 
-## What's New in PARALLAX v2.0
+## Parallax v2.0 features
 
 - **Observational Causal Structure Discovery Auditor (`CausalStructureAuditor`)**: Regularized inverse-covariance partial-correlation skeleton pruning + lagged Granger directionality verifying prior DAG edges (`Precision / Recall / Structural F1` + `14×6` Granger lead-lag precedence matrix).
 - **24-Step Monte Carlo Pearl `do(X := x)` Recovery Trajectories**: Exponential actuator ramp dynamics across 64 Monte Carlo worlds generating continuous `[ci05, ci95]` confidence-ribbon recovery forecasts.

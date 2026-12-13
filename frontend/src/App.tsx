@@ -80,6 +80,13 @@ export function App() {
   const [benchmarkData, setBenchmarkData] = useState<BenchmarkResponse | null>(null);
   const [benchmarkRunning, setBenchmarkRunning] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [incidentQuery, setIncidentQuery] = useState('');
+  const term = incidentQuery.trim().toLowerCase();
+  const visibleIncidents = term
+    ? incidentList.filter(item =>
+        [item.incident_id, item.title, item.status, item.root_cause_node]
+          .some(value => value?.toLowerCase().includes(term)))
+    : incidentList.slice(0, 6);
   const [cmdQuery, setCmdQuery] = useState('');
 
   const refreshCore = useCallback(
@@ -210,10 +217,10 @@ export function App() {
               </div>
               <div>
                 <div className="text-xs font-semibold tracking-[0.2em] text-[#F4F4F5]">
-                  PARALLAX
+                  CAUSAL ATLAS
                 </div>
-                <div className="text-[9.5px] font-mono text-[#63636E]">
-                  CAUSAL TWIN · v2.0
+                <div className="text-[10px] font-mono text-[#B1B1BB]">
+                  Abdul Bari Siddiqia
                 </div>
               </div>
             </div>
@@ -261,10 +268,21 @@ export function App() {
           {incidentList.length > 0 && (
             <div className="space-y-1.5 pt-2 border-t border-white/[0.05]">
               <div className="px-2 text-[9.5px] font-mono uppercase tracking-[0.16em] text-[#52525B]">
-                Recent Incidents
+                {term ? "Matching incidents" : "Recent incidents"}
               </div>
+              <input
+                type="search"
+                aria-label="Search incidents by ID, title, status or root cause"
+                placeholder="Search incidents…"
+                value={incidentQuery}
+                onChange={event => setIncidentQuery(event.target.value)}
+                className="w-full rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-xs focus:border-[#E5D5B7]"
+              />
+              {visibleIncidents.length === 0 && (
+                <p role="status" className="px-2 text-xs text-zinc-400">No matching incidents.</p>
+              )}
               <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
-                {incidentList.slice(0, 6).map((it) => {
+                {visibleIncidents.map((it) => {
                   const isCurr = incident?.incident_id === it.incident_id;
                   return (
                     <button
@@ -442,7 +460,7 @@ export function App() {
           {!incident || !topology ? (
             <div className="h-96 flex items-center justify-center text-sm text-[#A1A1AA] gap-2.5">
               <Activity className="w-4 h-4 animate-spin text-[#E5D5B7]" />
-              Initializing PARALLAX v2.0 Cyber-Physical Digital Twin...
+              Initializing Causal Atlas...
             </div>
           ) : (
             <>
@@ -501,7 +519,7 @@ export function App() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="PARALLAX Command Palette"
+          aria-label="Causal Atlas Command Palette"
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-start justify-center pt-24 p-4"
           onClick={() => setCmdOpen(false)}
         >
