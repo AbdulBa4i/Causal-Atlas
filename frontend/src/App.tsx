@@ -220,7 +220,7 @@ export function App() {
                   CAUSAL ATLAS
                 </div>
                 <div className="text-[10px] font-mono text-[#B1B1BB]">
-                  Abdul Bari Siddiqia
+                  Abdul Bari Siddiqua
                 </div>
               </div>
             </div>

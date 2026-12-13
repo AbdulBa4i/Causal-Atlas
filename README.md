@@ -1,6 +1,6 @@
 # Causal Atlas
 
-Abdul Bari Siddiqia’s local adaptation of [Parallax](https://github.com/ZephyrusZorro/parallax).
+Abdul Bari Siddiqua’s local adaptation of [Parallax](https://github.com/ZephyrusZorro/parallax).
 
 Use the dashboard to explore simulated incidents and compare recovery plans. Search the sidebar by incident ID, title, status or root cause. Clear the search to return to the six most recent incidents.
 
