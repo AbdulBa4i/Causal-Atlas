@@ -15,6 +15,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { searchIncidents } from './searchIncidents';
 import { ParallaxAPI } from './api/client';
 import type {
   BenchmarkResponse,
@@ -81,12 +82,7 @@ export function App() {
   const [benchmarkRunning, setBenchmarkRunning] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [incidentQuery, setIncidentQuery] = useState('');
-  const term = incidentQuery.trim().toLowerCase();
-  const visibleIncidents = term
-    ? incidentList.filter(item =>
-        [item.incident_id, item.title, item.status, item.root_cause_node]
-          .some(value => value?.toLowerCase().includes(term)))
-    : incidentList.slice(0, 6);
+  const visibleIncidents = searchIncidents(incidentList, incidentQuery);
   const [cmdQuery, setCmdQuery] = useState('');
 
   const refreshCore = useCallback(
@@ -268,7 +264,7 @@ export function App() {
           {incidentList.length > 0 && (
             <div className="space-y-1.5 pt-2 border-t border-white/[0.05]">
               <div className="px-2 text-[9.5px] font-mono uppercase tracking-[0.16em] text-[#52525B]">
-                {term ? "Matching incidents" : "Recent incidents"}
+                {incidentQuery.trim() ? "Matching incidents" : "Recent incidents"}
               </div>
               <input
                 type="search"
